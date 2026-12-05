@@ -140,13 +140,13 @@ devices:
 
 ## Home Assistant add-on
 
-The **`addon_echonetgo/`** directory contains the Home Assistant add-on.
+The repository offers **EchonetGO** (Stable, `addon_echonetgo/`) and **EchonetGO (Beta)** (release candidates, `addon_echonetgo_beta/`). Both use the same MQTT client ID and host ports. Run one channel at a time.
 
 ### Installation
 
 1. Click the **Add Repository** badge at the top of this README (or add `https://github.com/inexcession/EchonetGO` under **Settings → Add-ons → Add-on store → ⋮ → Repositories**).
-2. Install **EchonetGO**.
-3. Create your device list at `/addon_configs/<slug>/devices.yaml` on your Home Assistant host (see `etc/devices.example.yaml`). Inside the container, this directory is mounted read-only at `/config` (`addon_config:ro`), so `devices_path` defaults to `/config/devices.yaml`.
+2. Install your preferred channel.
+3. For a new installation from this repository, create your device list at `/addon_configs/<slug>/devices.yaml` on your Home Assistant host (see `etc/devices.example.yaml`). Inside the container, this directory is mounted read-only at `/config` (`addon_config:ro`), so `devices_path` defaults to `/config/devices.yaml`.
 4. Open the add-on's **Configuration** tab in Home Assistant and enter `mqtt_broker` (for example `tcp://core-mosquitto:1883`) and credentials (`mqtt_username`, `mqtt_password`).
 5. Start the add-on.
 

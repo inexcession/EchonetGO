@@ -1,0 +1,63 @@
+#include <tunables/global>
+
+profile echonetgo flags=(attach_disconnected,mediate_deleted) {
+  #include <abstractions/base>
+  #include <abstractions/nameservice>
+
+  # Signals
+  signal (send,receive) set=(kill,term,int,hup,cont),
+
+  # S6-Overlay
+  /init rix,
+  /run.sh rix,
+  /bin/** rix,
+  /usr/bin/** rix,
+  /run/{s6,s6-rc*,service}/** rix,
+  /package/** rix,
+  /command/** rix,
+  /etc/s6-overlay/{,**} rix,
+  /sbin/** rix,
+  /usr/sbin/** rix,
+  /etc/services.d/{,**} rwix,
+  /etc/cont-init.d/{,**} rwix,
+  /etc/cont-finish.d/{,**} rwix,
+  /run/{,**} rwk,
+  /dev/tty rw,
+
+  # Bashio & temp
+  /usr/lib/bashio/** rix,
+  /tmp/{,**} rwk,
+
+  # Add-on data
+  /data/{,**} rw,
+
+  # EchonetGO binary
+  /usr/bin/echonetgo rix,
+
+  # Config (read-only)
+  /config/{,**} r,
+
+  # Device specs & TLS certs
+  /usr/share/echonetgo/{,**} r,
+  /etc/ssl/{,**} r,
+  /etc/ca-certificates/** r,
+
+  # Runtime proc/sys reads (Go runtime & net.Interfaces)
+  /proc/@{pid}/** r,
+  /proc/stat r,
+  /sys/fs/cgroup/** r,
+  /proc/net/** r,
+  /proc/sys/net/core/somaxconn r,
+  /sys/kernel/mm/transparent_hugepage/hpage_pmd_size r,
+
+  # Network: UDP (ECHONET Lite multicast + unicast), TCP (MQTT, HTTP), Netlink (interface enumeration)
+  network inet dgram,
+  network inet stream,
+  network inet6 dgram,
+  network inet6 stream,
+  network netlink raw,
+
+  # Deny dangerous paths
+  deny /root/** rwx,
+  deny /sys/firmware/** r,
+}

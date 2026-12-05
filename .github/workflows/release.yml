@@ -2,81 +2,60 @@ name: Build & Publish Add-on Images
 
 on:
   push:
-    tags:
-      - "v*"
+    branches: [main]
+    tags: ['v*']
   workflow_dispatch:
-    inputs:
-      channel:
-        description: "Image channel to publish (dev -> *-echonetgo_dev, release -> *-echonetgo)"
-        type: choice
-        required: true
-        default: dev
-        options:
-          - dev
-          - release
-      version:
-        description: "Optional version override (defaults to tag or addon_echonetgo/config.yaml version)"
-        type: string
-        required: false
-        default: ""
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
-  packages: write
 
 jobs:
-  meta:
-    name: Resolve Build Metadata
+  checks:
+    uses: ./.github/workflows/ci.yml
+
+  metadata:
     runs-on: ubuntu-latest
     outputs:
+      slug: ${{ steps.resolve.outputs.slug }}
       version: ${{ steps.resolve.outputs.version }}
-      image_suffix: ${{ steps.resolve.outputs.image_suffix }}
-      push_latest: ${{ steps.resolve.outputs.push_latest }}
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Resolve version and channel
+      - uses: actions/checkout@v4
+      - name: Validate channel, slug, image and version
         id: resolve
-        shell: bash
+        shell: ruby {0}
         run: |
-          set -euo pipefail
-          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
-            version="${GITHUB_REF_NAME#v}"
-            image_suffix="echonetgo"
-            if [[ "${version}" == *-* ]]; then
-              push_latest="false"
-            else
-              push_latest="true"
-            fi
-          else
-            channel="${{ inputs.channel }}"
-            version="${{ inputs.version }}"
-            if [[ -z "${version}" ]]; then
-              version=$(sed -nE 's/^version:[[:space:]]*"?([^"#]+)"?.*$/\1/p' addon_echonetgo/config.yaml | head -n1 | tr -d '[:space:]')
-            fi
-            if [[ "${channel}" == "dev" ]]; then
-              image_suffix="echonetgo_dev"
-              push_latest="true"
-            else
-              image_suffix="echonetgo"
-              if [[ "${version}" == *-* ]]; then
-                push_latest="false"
-              else
-                push_latest="true"
-              fi
-            fi
-          fi
-          echo "version=${version}" >> "${GITHUB_OUTPUT}"
-          echo "image_suffix=${image_suffix}" >> "${GITHUB_OUTPUT}"
-          echo "push_latest=${push_latest}" >> "${GITHUB_OUTPUT}"
+          require "yaml"
+          ref = ENV.fetch("GITHUB_REF_NAME")
+          tag = ENV.fetch("GITHUB_REF_TYPE") == "tag"
+          manual = ENV.fetch("GITHUB_EVENT_NAME") == "workflow_dispatch"
+          abort "Beta dispatch and branch builds require main" if (manual || !tag) && ENV.fetch("GITHUB_REF") != "refs/heads/main"
 
-  build:
-    name: Build & Push (${{ matrix.arch }})
-    needs: meta
+          number = /(?:0|[1-9][0-9]*)/
+          semver = /#{number}\.#{number}\.#{number}/
+          stable = tag && ref.match?(/\Av#{semver}\z/)
+          slug = stable ? "echonetgo" : "echonetgo_beta"
+          config = YAML.safe_load(File.read("addon_#{slug}/config.yaml"))
+          version = config.fetch("version")
+          pattern = stable ? /\A#{semver}\z/ : /\A#{semver}-rc\.#{number}\z/
+          abort "Unexpected package identity" unless config.fetch("slug") == slug && config.fetch("image") == "ghcr.io/inexcession/{arch}-#{slug}"
+          abort "Invalid channel version #{version}" unless pattern.match?(version)
+          abort "Tag #{ref} differs from manifest version #{version}" if tag && ref != "v#{version}"
+
+          File.open(ENV.fetch("GITHUB_OUTPUT"), "a") do |output|
+            output.puts "slug=#{slug}", "version=#{version}"
+          end
+
+  publish:
+    needs: [checks, metadata]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     strategy:
-      fail-fast: false
       matrix:
         include:
           - arch: amd64
@@ -84,41 +63,23 @@ jobs:
           - arch: aarch64
             platform: linux/arm64
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Log in to GHCR
-        uses: docker/login-action@v3
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Compute image tags
-        id: tags
-        shell: bash
-        run: |
-          set -euo pipefail
-          base="ghcr.io/inexcession/${{ matrix.arch }}-${{ needs.meta.outputs.image_suffix }}"
-          tags="${base}:${{ needs.meta.outputs.version }}"
-          if [[ "${{ needs.meta.outputs.push_latest }}" == "true" ]]; then
-            tags="${tags},${base}:latest"
-          fi
-          echo "tags=${tags}" >> "${GITHUB_OUTPUT}"
-
-      - name: Build and push image
-        uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@v6
         with:
           context: .
-          file: addon_echonetgo/Dockerfile
+          file: addon_${{ needs.metadata.outputs.slug }}/Dockerfile
           platforms: ${{ matrix.platform }}
           push: true
-          tags: ${{ steps.tags.outputs.tags }}
+          tags: |
+            ghcr.io/inexcession/${{ matrix.arch }}-${{ needs.metadata.outputs.slug }}:${{ needs.metadata.outputs.version }}
+            ghcr.io/inexcession/${{ matrix.arch }}-${{ needs.metadata.outputs.slug }}:latest
           build-args: |
-            BUILD_VERSION=${{ needs.meta.outputs.version }}
             BUILD_ARCH=${{ matrix.arch }}
-          cache-from: type=gha,scope=${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
+            BUILD_VERSION=${{ needs.metadata.outputs.version }}

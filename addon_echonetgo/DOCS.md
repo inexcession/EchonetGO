@@ -4,7 +4,7 @@ For architecture details, device classes, and standalone usage, see the main pro
 
 ## Setup
 
-This add-on uses Home Assistant's isolated **`addon_config:ro`** mount. Your add-on configuration folder on the Home Assistant host is `/addon_configs/<slug>/` (for example `/addon_configs/<repo_hash>_echonetgo/` or `/addon_configs/<repo_hash>_echonetgo_dev/`), which appears inside the container as `/config/` (read-only).
+This add-on uses Home Assistant's isolated **`addon_config:ro`** mount. Your add-on configuration folder on the Home Assistant host is `/addon_configs/<slug>/` (for example `/addon_configs/<repo_hash>_echonetgo/` or `/addon_configs/<repo_hash>_echonetgo_beta/`), which appears inside the container as `/config/` (read-only).
 
 1. Create `/addon_configs/<slug>/devices.yaml` on your Home Assistant host (using [`etc/devices.example.yaml`](https://github.com/inexcession/EchonetGO/blob/main/etc/devices.example.yaml) as a template).
 2. Open **Settings → Add-ons → EchonetGO → Configuration** in the Home Assistant UI.

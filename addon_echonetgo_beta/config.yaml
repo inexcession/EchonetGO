@@ -1,0 +1,40 @@
+# https://developers.home-assistant.io/docs/add-ons/configuration
+name: "EchonetGO (Beta)"
+version: "1.0.0-rc.1"
+slug: echonetgo_beta
+image: "ghcr.io/inexcession/{arch}-echonetgo_beta"
+description: Beta channel. ECHONET Lite polling service in Go. Polls devices, publishes HA entities via MQTT, and serves Prometheus metrics.
+url: "https://github.com/inexcession/EchonetGO"
+arch:
+  - aarch64
+  - amd64
+init: false
+host_network: true
+map:
+  - addon_config:ro
+options:
+  devices_path: "/config/devices.yaml"
+  log_level: "info"
+  mqtt_broker: ""
+  mqtt_username: ""
+  mqtt_password: ""
+  listen_addr: "0.0.0.0:9191"
+  scrape_timeout_sec: 15
+  strict_source_port_3610: true
+  metrics_enabled: false
+  notifications_enabled: true
+  force_polling: false
+  multicast_interfaces: ""
+schema:
+  devices_path: "str"
+  log_level: "list(debug|info|warning|error)"
+  mqtt_broker: "str?"
+  mqtt_username: "str?"
+  mqtt_password: "password?"
+  listen_addr: "str"
+  scrape_timeout_sec: "int(1,120)"
+  strict_source_port_3610: "bool"
+  metrics_enabled: "bool"
+  notifications_enabled: "bool"
+  force_polling: "bool"
+  multicast_interfaces: "str?"
