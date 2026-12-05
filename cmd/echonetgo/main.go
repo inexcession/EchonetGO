@@ -56,7 +56,7 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	setupNotifications(ctx, cfg, cache, transport, log)
+	setupNotifications(ctx, cfg, cache, transport)
 
 	scheduler := poller.NewScheduler(cache)
 	go scheduler.Start(ctx, cfg, deviceSpecs, transport, func() { readiness.MarkReady("poller") })
@@ -126,7 +126,7 @@ func setupEchonetTransport(cfg *config.Config, cache *poller.Cache, log *logging
 	return transport
 }
 
-func setupNotifications(ctx context.Context, cfg *config.Config, cache *poller.Cache, transport *echonet.Transport, log *logging.Logger) {
+func setupNotifications(ctx context.Context, cfg *config.Config, cache *poller.Cache, transport *echonet.Transport) {
 	if !cfg.NotificationsEnabled {
 		return
 	}

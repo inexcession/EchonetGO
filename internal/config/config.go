@@ -95,9 +95,7 @@ func Load() (*Config, error) {
 }
 
 func applyEnvOverrides(cfg *Config) error {
-	if v := os.Getenv("ECHONET_LISTEN_ADDR"); v != "" {
-		cfg.ListenAddr = v
-	}
+	applyStringEnv(&cfg.ListenAddr, "ECHONET_LISTEN_ADDR")
 	if v := os.Getenv("ECHONET_SCRAPE_TIMEOUT_SEC"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n <= 0 {
@@ -105,82 +103,89 @@ func applyEnvOverrides(cfg *Config) error {
 		}
 		cfg.ScrapeTimeoutSec = n
 	}
-	if v := os.Getenv("ECHONET_STRICT_SOURCE_PORT_3610"); v != "" {
-		b, err := strconv.ParseBool(v)
-		if err != nil {
-			return fmt.Errorf("ECHONET_STRICT_SOURCE_PORT_3610: %w", err)
-		}
-		cfg.StrictSourcePort3610 = b
+
+	boolOverrides := []struct {
+		key string
+		dst *bool
+	}{
+		{"ECHONET_STRICT_SOURCE_PORT_3610", &cfg.StrictSourcePort3610},
+		{"ECHONET_METRICS_ENABLED", &cfg.MetricsEnabled},
+		{"ECHONET_NOTIFICATIONS_ENABLED", &cfg.NotificationsEnabled},
+		{"ECHONET_FORCE_POLLING", &cfg.ForcePolling},
 	}
-	if v := os.Getenv("ECHONET_METRICS_ENABLED"); v != "" {
-		b, err := strconv.ParseBool(v)
-		if err != nil {
-			return fmt.Errorf("ECHONET_METRICS_ENABLED: %w", err)
+	for _, b := range boolOverrides {
+		if err := applyBoolEnv(b.key, b.dst); err != nil {
+			return err
 		}
-		cfg.MetricsEnabled = b
 	}
-	if v := os.Getenv("ECHONET_NOTIFICATIONS_ENABLED"); v != "" {
-		b, err := strconv.ParseBool(v)
-		if err != nil {
-			return fmt.Errorf("ECHONET_NOTIFICATIONS_ENABLED: %w", err)
-		}
-		cfg.NotificationsEnabled = b
-	}
-	if v := os.Getenv("ECHONET_FORCE_POLLING"); v != "" {
-		b, err := strconv.ParseBool(v)
-		if err != nil {
-			return fmt.Errorf("ECHONET_FORCE_POLLING: %w", err)
-		}
-		cfg.ForcePolling = b
-	}
+
 	if v := os.Getenv("ECHONET_MULTICAST_INTERFACES"); v != "" {
 		cfg.MulticastInterfaces = strings.Split(v, ",")
 	}
-	if v := os.Getenv("ECHONET_DEVICES_PATH"); v != "" {
-		cfg.DevicesPath = v
+	applyStringEnv(&cfg.DevicesPath, "ECHONET_DEVICES_PATH")
+	applyStringEnv(&cfg.SpecsDir, "ECHONET_SPECS_DIR")
+
+	return applyMQTTEnvOverrides(&cfg.MQTT)
+}
+
+func applyStringEnv(dst *string, keys ...string) {
+	for _, key := range keys {
+		if v := os.Getenv(key); v != "" {
+			*dst = v
+			return
+		}
 	}
-	if v := os.Getenv("ECHONET_SPECS_DIR"); v != "" {
-		cfg.SpecsDir = v
+}
+
+func applyBoolEnv(key string, dst *bool) error {
+	v := os.Getenv(key)
+	if v == "" {
+		return nil
 	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return fmt.Errorf("%s: %w", key, err)
+	}
+	*dst = b
+	return nil
+}
+
+func applyMQTTEnvOverrides(m *MQTTConfig) error {
+	if err := applyMQTTBrokerEnv(m); err != nil {
+		return err
+	}
+	applyStringEnv(&m.Username, "MQTT_USER", "MQTT_USERNAME")
+	applyStringEnv(&m.Password, "MQTT_PASS", "MQTT_PASSWORD")
+	applyStringEnv(&m.TopicPrefix, "MQTT_TOPIC_PREFIX")
+	applyStringEnv(&m.DiscoveryPrefix, "MQTT_DISCOVERY_PREFIX")
+	return nil
+}
+
+func applyMQTTBrokerEnv(m *MQTTConfig) error {
 	if v := os.Getenv("MQTT_BROKER"); v != "" {
-		cfg.MQTT.Broker = v
-	} else {
-		// Fallback to HA Supervisor injected variables
-		host := os.Getenv("MQTT_HOST")
-		if host == "" {
-			host = os.Getenv("MQTT_SERVER")
-		}
-		port := os.Getenv("MQTT_PORT")
-		if host != "" {
-			if port == "" {
-				port = "1883"
-			}
-			if !strings.HasPrefix(host, "tcp://") && !strings.HasPrefix(host, "ssl://") {
-				if p, err := strconv.Atoi(port); err != nil || p < 1 || p > 65535 {
-					return fmt.Errorf("MQTT_PORT: invalid port %q (want 1..65535)", port)
-				}
-				cfg.MQTT.Broker = fmt.Sprintf("tcp://%s:%s", host, port)
-			} else {
-				cfg.MQTT.Broker = host
-			}
-		}
+		m.Broker = v
+		return nil
 	}
-	if v := os.Getenv("MQTT_USER"); v != "" {
-		cfg.MQTT.Username = v
-	} else if v := os.Getenv("MQTT_USERNAME"); v != "" {
-		cfg.MQTT.Username = v
+	// Fallback to HA Supervisor injected variables
+	host := os.Getenv("MQTT_HOST")
+	if host == "" {
+		host = os.Getenv("MQTT_SERVER")
 	}
-	if v := os.Getenv("MQTT_PASS"); v != "" {
-		cfg.MQTT.Password = v
-	} else if v := os.Getenv("MQTT_PASSWORD"); v != "" {
-		cfg.MQTT.Password = v
+	if host == "" {
+		return nil
 	}
-	if v := os.Getenv("MQTT_TOPIC_PREFIX"); v != "" {
-		cfg.MQTT.TopicPrefix = v
+	if strings.HasPrefix(host, "tcp://") || strings.HasPrefix(host, "ssl://") {
+		m.Broker = host
+		return nil
 	}
-	if v := os.Getenv("MQTT_DISCOVERY_PREFIX"); v != "" {
-		cfg.MQTT.DiscoveryPrefix = v
+	port := os.Getenv("MQTT_PORT")
+	if port == "" {
+		port = "1883"
 	}
+	if p, err := strconv.Atoi(port); err != nil || p < 1 || p > 65535 {
+		return fmt.Errorf("MQTT_PORT: invalid port %q (want 1..65535)", port)
+	}
+	m.Broker = fmt.Sprintf("tcp://%s:%s", host, port)
 	return nil
 }
 
