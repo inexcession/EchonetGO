@@ -268,16 +268,7 @@ func (p *Publisher) publishClimateDiscovery(dev config.Device, device haDevice, 
 
 func (p *Publisher) publishWritableDiscovery(dev config.Device, device haDevice, availTopic string, metricSpecs []specs.MetricSpec, writable map[byte]struct{}, climateSpec *specs.ClimateSpec, lightSpec *specs.LightSpec, metrics map[string]echonet.MetricValue) {
 	for _, ms := range metricSpecs {
-		if _, ok := metrics[ms.Name]; !ok {
-			continue
-		}
-		if _, ok := writable[ms.EPC]; !ok {
-			continue
-		}
-		if climateSpec.HandlesEPC(ms.EPC) {
-			continue
-		}
-		if lightSpec.HandlesEPC(ms.EPC) {
+		if !isWritableDiscoveryMetric(ms, metrics, writable, climateSpec, lightSpec) {
 			continue
 		}
 		entityType := specs.WritableEntityType(ms)
@@ -286,97 +277,92 @@ func (p *Publisher) publishWritableDiscovery(dev config.Device, device haDevice,
 		}
 		objectID := dev.Name + "_" + ms.Name
 		base := fmt.Sprintf("%s/%s/%s/%s", p.topicPrefix, dev.Name, entityType, ms.Name)
-		stateTopic := base + "/state"
-		commandTopic := base + "/set"
+		payload := baseWritablePayload(ms, objectID, base+"/set", base+"/state", availTopic, device)
 		switch entityType {
 		case "switch":
-			payload := map[string]any{
-				"name":               friendlyName(ms.Name),
-				"unique_id":          "echonetgo_" + objectID,
-				"command_topic":      commandTopic,
-				"state_topic":        stateTopic,
-				"availability_topic": availTopic,
-				"expire_after":       expireAfterFor(ms.ScrapeInterval),
-				"device":             device,
-			}
-			data, err := json.Marshal(payload)
-			if err != nil {
-				mqttLog.Warnf("marshal switch discovery for %s/%s: %v", dev.Name, ms.Name, err)
-				continue
-			}
-			token := p.client.Publish(fmt.Sprintf("%s/switch/%s/config", p.discoveryPrefix, objectID), qos, true, data)
-			if token.WaitTimeout(publishTimeout) && token.Error() == nil {
-				mqttLog.Debugf("published switch discovery for %s/%s", dev.Name, ms.Name)
-			}
+			p.publishSwitchDiscovery(dev.Name, ms.Name, objectID, payload)
 		case "select":
-			options := selectOptionsOrdered(ms)
-			if options == nil {
-				options = make([]string, 0, len(ms.ReverseEnum))
-				for label := range ms.ReverseEnum {
-					options = append(options, label)
-				}
-				sort.Strings(options)
-			}
-			payload := map[string]any{
-				"name":               friendlyName(ms.Name),
-				"unique_id":          "echonetgo_" + objectID,
-				"command_topic":      commandTopic,
-				"state_topic":        stateTopic,
-				"options":            options,
-				"availability_topic": availTopic,
-				"expire_after":       expireAfterFor(ms.ScrapeInterval),
-				"device":             device,
-			}
-			data, err := json.Marshal(payload)
-			if err != nil {
-				mqttLog.Warnf("marshal select discovery for %s/%s: %v", dev.Name, ms.Name, err)
-				continue
-			}
-			token := p.client.Publish(fmt.Sprintf("%s/select/%s/config", p.discoveryPrefix, objectID), qos, true, data)
-			if token.WaitTimeout(publishTimeout) && token.Error() == nil {
-				mqttLog.Debugf("published select discovery for %s/%s", dev.Name, ms.Name)
-			}
+			p.publishSelectDiscovery(dev.Name, ms, objectID, payload)
 		case "number":
-			minVal := 0.0
-			if ms.NumberMin != nil {
-				minVal = *ms.NumberMin
-			}
-			maxVal := 255.0
-			if ms.Size == 2 {
-				maxVal = 65535
-			}
-			if ms.NumberMax != nil {
-				maxVal = *ms.NumberMax
-			}
-			step := 1.0
-			if ms.Scale != 0 && ms.Scale != 1 {
-				step = ms.Scale
-			}
-			payload := map[string]any{
-				"name":               friendlyName(ms.Name),
-				"unique_id":          "echonetgo_" + objectID,
-				"command_topic":      commandTopic,
-				"state_topic":        stateTopic,
-				"min":                minVal,
-				"max":                maxVal,
-				"step":               step,
-				"availability_topic": availTopic,
-				"expire_after":       expireAfterFor(ms.ScrapeInterval),
-				"device":             device,
-			}
-			if ms.HAUnit != "" {
-				payload["unit_of_measurement"] = ms.HAUnit
-			}
-			data, err := json.Marshal(payload)
-			if err != nil {
-				mqttLog.Warnf("marshal number discovery for %s/%s: %v", dev.Name, ms.Name, err)
-				continue
-			}
-			token := p.client.Publish(fmt.Sprintf("%s/number/%s/config", p.discoveryPrefix, objectID), qos, true, data)
-			if token.WaitTimeout(publishTimeout) && token.Error() == nil {
-				mqttLog.Debugf("published number discovery for %s/%s", dev.Name, ms.Name)
-			}
+			p.publishNumberDiscovery(dev.Name, ms, objectID, payload)
 		}
+	}
+}
+
+func isWritableDiscoveryMetric(ms specs.MetricSpec, metrics map[string]echonet.MetricValue, writable map[byte]struct{}, climateSpec *specs.ClimateSpec, lightSpec *specs.LightSpec) bool {
+	if _, ok := metrics[ms.Name]; !ok {
+		return false
+	}
+	if _, ok := writable[ms.EPC]; !ok {
+		return false
+	}
+	return !climateSpec.HandlesEPC(ms.EPC) && !lightSpec.HandlesEPC(ms.EPC)
+}
+
+func baseWritablePayload(ms specs.MetricSpec, objectID, commandTopic, stateTopic, availTopic string, device haDevice) map[string]any {
+	return map[string]any{
+		"name":               friendlyName(ms.Name),
+		"unique_id":          "echonetgo_" + objectID,
+		"command_topic":      commandTopic,
+		"state_topic":        stateTopic,
+		"availability_topic": availTopic,
+		"expire_after":       expireAfterFor(ms.ScrapeInterval),
+		"device":             device,
+	}
+}
+
+func (p *Publisher) publishSwitchDiscovery(devName, metricName, objectID string, payload map[string]any) {
+	p.publishWritableEntityDiscovery("switch", devName, metricName, objectID, payload)
+}
+
+func (p *Publisher) publishSelectDiscovery(devName string, ms specs.MetricSpec, objectID string, payload map[string]any) {
+	options := selectOptionsOrdered(ms)
+	if options == nil {
+		options = make([]string, 0, len(ms.ReverseEnum))
+		for label := range ms.ReverseEnum {
+			options = append(options, label)
+		}
+		sort.Strings(options)
+	}
+	payload["options"] = options
+	p.publishWritableEntityDiscovery("select", devName, ms.Name, objectID, payload)
+}
+
+func (p *Publisher) publishNumberDiscovery(devName string, ms specs.MetricSpec, objectID string, payload map[string]any) {
+	minVal := 0.0
+	if ms.NumberMin != nil {
+		minVal = *ms.NumberMin
+	}
+	maxVal := 255.0
+	if ms.Size == 2 {
+		maxVal = 65535
+	}
+	if ms.NumberMax != nil {
+		maxVal = *ms.NumberMax
+	}
+	step := 1.0
+	if ms.Scale != 0 && ms.Scale != 1 {
+		step = ms.Scale
+	}
+	payload["min"] = minVal
+	payload["max"] = maxVal
+	payload["step"] = step
+	if ms.HAUnit != "" {
+		payload["unit_of_measurement"] = ms.HAUnit
+	}
+	p.publishWritableEntityDiscovery("number", devName, ms.Name, objectID, payload)
+}
+
+func (p *Publisher) publishWritableEntityDiscovery(entityType, devName, metricName, objectID string, payload map[string]any) {
+	data, err := json.Marshal(payload)
+	if err != nil {
+		mqttLog.Warnf("marshal %s discovery for %s/%s: %v", entityType, devName, metricName, err)
+		return
+	}
+	topic := fmt.Sprintf("%s/%s/%s/config", p.discoveryPrefix, entityType, objectID)
+	token := p.client.Publish(topic, qos, true, data)
+	if token.WaitTimeout(publishTimeout) && token.Error() == nil {
+		mqttLog.Debugf("published %s discovery for %s/%s", entityType, devName, metricName)
 	}
 }
 
