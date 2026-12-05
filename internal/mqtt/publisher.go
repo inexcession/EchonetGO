@@ -223,53 +223,46 @@ func (p *Publisher) PublishDeviceState(st poller.DeviceState) {
 	}
 }
 
+func metricForEPC(metricSpecs []specs.MetricSpec, metrics map[string]echonet.MetricValue, epc byte) (echonet.MetricValue, bool) {
+	name := specs.MetricNameForEPC(metricSpecs, epc)
+	if name == "" {
+		return echonet.MetricValue{}, false
+	}
+	mv, ok := metrics[name]
+	return mv, ok
+}
+
+func resolveClimateMode(devName string, metrics map[string]echonet.MetricValue, metricSpecs []specs.MetricSpec, cl *specs.ClimateSpec) string {
+	if mv, ok := metricForEPC(metricSpecs, metrics, 0x80); ok && int(mv.Value) == 0x31 {
+		return "off"
+	}
+	mv, ok := metricForEPC(metricSpecs, metrics, cl.ModeEPC)
+	if !ok {
+		return ""
+	}
+	raw := int(mv.Value)
+	for label, v := range cl.Modes {
+		if v != nil && *v == raw {
+			return label
+		}
+	}
+	mqttLog.Debugf("device %s: operation_mode raw 0x%02x not in climate modes; leaving mode unpublished", devName, raw)
+	return ""
+}
+
 func (p *Publisher) publishClimateState(dev config.Device, metrics map[string]echonet.MetricValue, metricSpecs []specs.MetricSpec, cl *specs.ClimateSpec) {
 	base := fmt.Sprintf("%s/%s/climate", p.topicPrefix, dev.Name)
-	modeName := specs.MetricNameForEPC(metricSpecs, cl.ModeEPC)
-	tempName := specs.MetricNameForEPC(metricSpecs, cl.TemperatureEPC)
-	currentName := specs.MetricNameForEPC(metricSpecs, cl.CurrentTemperatureEPC)
-	fanName := specs.MetricNameForEPC(metricSpecs, cl.FanModeEPC)
-
-	operationStatusName := specs.MetricNameForEPC(metricSpecs, 0x80)
-	var modeStr string
-	if operationStatusName != "" {
-		if mv, ok := metrics[operationStatusName]; ok {
-			if int(mv.Value) == 0x31 {
-				modeStr = "off"
-			}
-		}
-	}
-	if modeStr != "off" && modeName != "" {
-		if mv, ok := metrics[modeName]; ok {
-			raw := int(mv.Value)
-			for label, v := range cl.Modes {
-				if v != nil && *v == raw {
-					modeStr = label
-					break
-				}
-			}
-			if modeStr == "" {
-				mqttLog.Debugf("device %s: operation_mode raw 0x%02x not in climate modes; leaving mode unpublished", dev.Name, raw)
-			}
-		}
-	}
-	if modeStr != "" {
+	if modeStr := resolveClimateMode(dev.Name, metrics, metricSpecs, cl); modeStr != "" {
 		p.client.Publish(base+"/mode/state", qos, false, modeStr)
 	}
-	if tempName != "" {
-		if mv, ok := metrics[tempName]; ok {
-			p.client.Publish(base+"/temperature/state", qos, false, fmt.Sprintf("%.0f", mv.Value))
-		}
+	if mv, ok := metricForEPC(metricSpecs, metrics, cl.TemperatureEPC); ok {
+		p.client.Publish(base+"/temperature/state", qos, false, fmt.Sprintf("%.0f", mv.Value))
 	}
-	if currentName != "" {
-		if mv, ok := metrics[currentName]; ok {
-			p.client.Publish(base+"/current_temperature", qos, false, fmt.Sprintf("%.0f", mv.Value))
-		}
+	if mv, ok := metricForEPC(metricSpecs, metrics, cl.CurrentTemperatureEPC); ok {
+		p.client.Publish(base+"/current_temperature", qos, false, fmt.Sprintf("%.0f", mv.Value))
 	}
-	if fanName != "" && cl.FanModeEPC != 0 {
-		if mv, ok := metrics[fanName]; ok && mv.EnumLabel != "" {
-			p.client.Publish(base+"/fan_mode/state", qos, false, mv.EnumLabel)
-		}
+	if mv, ok := metricForEPC(metricSpecs, metrics, cl.FanModeEPC); ok && mv.EnumLabel != "" {
+		p.client.Publish(base+"/fan_mode/state", qos, false, mv.EnumLabel)
 	}
 }
 
@@ -277,44 +270,35 @@ func (p *Publisher) publishLightState(dev config.Device, metrics map[string]echo
 	base := fmt.Sprintf("%s/%s/light", p.topicPrefix, dev.Name)
 
 	// Power state from operation_status (0x80).
-	opName := specs.MetricNameForEPC(metricSpecs, 0x80)
-	if opName != "" {
-		if mv, ok := metrics[opName]; ok {
-			if int(mv.Value) == 0x30 {
-				p.client.Publish(base+"/power/state", qos, false, "ON")
-			} else {
-				p.client.Publish(base+"/power/state", qos, false, "OFF")
-			}
+	if mv, ok := metricForEPC(metricSpecs, metrics, 0x80); ok {
+		power := "OFF"
+		if int(mv.Value) == 0x30 {
+			power = "ON"
 		}
+		p.client.Publish(base+"/power/state", qos, false, power)
 	}
 
 	// Brightness state.
-	if lt.BrightnessEPC != 0 {
-		brightnessName := specs.MetricNameForEPC(metricSpecs, lt.BrightnessEPC)
-		if brightnessName != "" {
-			if mv, ok := metrics[brightnessName]; ok {
-				p.client.Publish(base+"/brightness/state", qos, false, fmt.Sprintf("%.0f", mv.Value))
-			}
-		}
+	if mv, ok := metricForEPC(metricSpecs, metrics, lt.BrightnessEPC); ok {
+		p.client.Publish(base+"/brightness/state", qos, false, fmt.Sprintf("%.0f", mv.Value))
 	}
 
 	// Effect state from color setting or scene.
-	if lt.ColorSettingEPC != 0 {
-		colorName := specs.MetricNameForEPC(metricSpecs, lt.ColorSettingEPC)
-		if colorName != "" {
-			if mv, ok := metrics[colorName]; ok && mv.EnumLabel != "" {
-				// Only publish if the label is in our color_settings map.
-				if _, inSettings := lt.ColorSettings[mv.EnumLabel]; inSettings {
-					p.client.Publish(base+"/effect/state", qos, false, mv.EnumLabel)
-				}
+	p.publishLightEffect(base, metrics, metricSpecs, lt)
+}
+
+func (p *Publisher) publishLightEffect(base string, metrics map[string]echonet.MetricValue, metricSpecs []specs.MetricSpec, lt *specs.LightSpec) {
+	switch {
+	case lt.ColorSettingEPC != 0:
+		if mv, ok := metricForEPC(metricSpecs, metrics, lt.ColorSettingEPC); ok && mv.EnumLabel != "" {
+			// Only publish if the label is in our color_settings map.
+			if _, inSettings := lt.ColorSettings[mv.EnumLabel]; inSettings {
+				p.client.Publish(base+"/effect/state", qos, false, mv.EnumLabel)
 			}
 		}
-	} else if lt.SceneEPC != 0 {
-		sceneName := specs.MetricNameForEPC(metricSpecs, lt.SceneEPC)
-		if sceneName != "" {
-			if mv, ok := metrics[sceneName]; ok && mv.Value >= 1 {
-				p.client.Publish(base+"/effect/state", qos, false, fmt.Sprintf("scene_%.0f", mv.Value))
-			}
+	case lt.SceneEPC != 0:
+		if mv, ok := metricForEPC(metricSpecs, metrics, lt.SceneEPC); ok && mv.Value >= 1 {
+			p.client.Publish(base+"/effect/state", qos, false, fmt.Sprintf("scene_%.0f", mv.Value))
 		}
 	}
 }
@@ -346,7 +330,8 @@ func (p *Publisher) publishWritableState(dev config.Device, metrics map[string]e
 		var payload string
 		switch entityType {
 		case "switch":
-			if mv.EnumLabel != "" {
+			switch {
+			case mv.EnumLabel != "":
 				switch strings.ToLower(mv.EnumLabel) {
 				case "on":
 					payload = "ON"
@@ -355,9 +340,9 @@ func (p *Publisher) publishWritableState(dev config.Device, metrics map[string]e
 				default:
 					payload = mv.EnumLabel
 				}
-			} else if mv.Value != 0 {
+			case mv.Value != 0:
 				payload = "ON"
-			} else {
+			default:
 				payload = "OFF"
 			}
 		case "select":

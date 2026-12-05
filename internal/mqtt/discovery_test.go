@@ -1,9 +1,13 @@
 package mqtt
 
 import (
+	"encoding/json"
+	"reflect"
 	"testing"
 	"time"
 
+	"github.com/inexcession/echonetgo/internal/config"
+	"github.com/inexcession/echonetgo/internal/echonet"
 	"github.com/inexcession/echonetgo/internal/specs"
 )
 
@@ -66,5 +70,159 @@ func TestDiscovery_CacheKeyIncludesWritableCount(t *testing.T) {
 	p.published["test_dev"] = keyWithoutWritable
 	if p.published["test_dev"] == keyWithWritable {
 		t.Fatal("expected discovery cache key to differ when writable map count changes")
+	}
+}
+
+func TestPublishWritableDiscovery(t *testing.T) {
+	fc := &fakeMQTTClient{}
+	p := &Publisher{
+		client:          fc,
+		topicPrefix:     "echonetgo",
+		discoveryPrefix: "homeassistant",
+	}
+
+	minV := 10.0
+	maxV := 80.0
+	dev := config.Device{Name: "ac_living"}
+	device := haDevice{Identifiers: []string{"echonetgo_ac_living"}, Name: "Ac Living"}
+	availTopic := "echonetgo/ac_living/availability"
+
+	metricSpecs := []specs.MetricSpec{
+		{
+			EPC:            0x80,
+			Name:           "operation_status",
+			ScrapeInterval: time.Minute,
+			Enum:           map[int]string{0x30: "on", 0x31: "off"},
+			ReverseEnum:    map[string]int{"on": 0x30, "off": 0x31},
+		},
+		{
+			EPC:            0x90,
+			Name:           "on_timer",
+			ScrapeInterval: time.Minute,
+			Enum:           map[int]string{0x41: "on", 0x42: "off"},
+			ReverseEnum:    map[string]int{"on": 0x41, "off": 0x42},
+		},
+		{
+			EPC:            0xA4,
+			Name:           "air_flow_direction_horizontal",
+			ScrapeInterval: 2 * time.Minute,
+			Enum:           map[int]string{0x41: "uppermost", 0x42: "lowermost", 0x43: "middle"},
+			ReverseEnum:    map[string]int{"uppermost": 0x41, "lowermost": 0x42, "middle": 0x43},
+		},
+		{
+			EPC:            0xA5,
+			Name:           "swing_mode",
+			ScrapeInterval: time.Minute,
+			Enum:           map[int]string{0x31: "off", 0x41: "vertical"},
+			ReverseEnum:    map[string]int{"off": 0x31, "vertical": 0x41},
+		},
+		{
+			EPC:            0xC0,
+			Name:           "target_humidity",
+			Size:           1,
+			Scale:          5,
+			NumberMin:      &minV,
+			NumberMax:      &maxV,
+			HAUnit:         "%",
+			ScrapeInterval: 5 * time.Minute,
+		},
+		{
+			EPC:            0xC1,
+			Name:           "read_only_num",
+			Size:           1,
+			ScrapeInterval: time.Minute,
+		},
+		{
+			EPC:            0xC2,
+			Name:           "missing_metric",
+			Size:           1,
+			ScrapeInterval: time.Minute,
+		},
+	}
+
+	writable := map[byte]struct{}{
+		0x80: {}, // handled by climateSpec, must be skipped
+		0x90: {}, // switch
+		0xA4: {}, // select (ordered)
+		0xA5: {}, // select (sorted)
+		0xC0: {}, // number
+		0xC2: {}, // missing from metrics, must be skipped
+	}
+	metrics := map[string]echonet.MetricValue{
+		"operation_status":              {Value: 0x30},
+		"on_timer":                      {Value: 0x42},
+		"air_flow_direction_horizontal": {Value: 0x41},
+		"swing_mode":                    {Value: 0x31},
+		"target_humidity":               {Value: 50},
+		"read_only_num":                 {Value: 1},
+	}
+
+	p.publishWritableDiscovery(dev, device, availTopic, metricSpecs, writable, &specs.ClimateSpec{ModeEPC: 0xB0}, nil, metrics)
+
+	if len(fc.publishes) != 4 {
+		t.Fatalf("got %d publishes, want 4: %+v", len(fc.publishes), fc.publishes)
+	}
+
+	byTopic := make(map[string]publishedMsg, len(fc.publishes))
+	for _, pub := range fc.publishes {
+		if !pub.retained {
+			t.Errorf("topic %s published with retained=false, want true", pub.topic)
+		}
+		byTopic[pub.topic] = pub
+	}
+
+	// Switch
+	swPub, ok := byTopic["homeassistant/switch/ac_living_on_timer/config"]
+	if !ok {
+		t.Fatal("missing switch discovery publish")
+	}
+	var swPayload map[string]any
+	if err := json.Unmarshal(swPub.payload, &swPayload); err != nil {
+		t.Fatalf("unmarshal switch payload: %v", err)
+	}
+	if swPayload["command_topic"] != "echonetgo/ac_living/switch/on_timer/set" ||
+		swPayload["state_topic"] != "echonetgo/ac_living/switch/on_timer/state" ||
+		swPayload["unique_id"] != "echonetgo_ac_living_on_timer" {
+		t.Fatalf("unexpected switch payload: %v", swPayload)
+	}
+
+	// Ordered select
+	selOrderedPub, ok := byTopic["homeassistant/select/ac_living_air_flow_direction_horizontal/config"]
+	if !ok {
+		t.Fatal("missing ordered select discovery publish")
+	}
+	var selOrdered map[string]any
+	if err := json.Unmarshal(selOrderedPub.payload, &selOrdered); err != nil {
+		t.Fatalf("unmarshal ordered select payload: %v", err)
+	}
+	if !reflect.DeepEqual(selOrdered["options"], []any{"uppermost", "middle", "lowermost"}) {
+		t.Fatalf("ordered select options = %v, want [uppermost middle lowermost]", selOrdered["options"])
+	}
+
+	// Sorted select (non-on/off 2-value enum -> select)
+	selSortedPub, ok := byTopic["homeassistant/select/ac_living_swing_mode/config"]
+	if !ok {
+		t.Fatal("missing swing_mode select discovery publish")
+	}
+	var selSorted map[string]any
+	if err := json.Unmarshal(selSortedPub.payload, &selSorted); err != nil {
+		t.Fatalf("unmarshal sorted select payload: %v", err)
+	}
+	if !reflect.DeepEqual(selSorted["options"], []any{"off", "vertical"}) {
+		t.Fatalf("sorted select options = %v, want [off vertical]", selSorted["options"])
+	}
+
+	// Number
+	numPub, ok := byTopic["homeassistant/number/ac_living_target_humidity/config"]
+	if !ok {
+		t.Fatal("missing number discovery publish")
+	}
+	var numPayload map[string]any
+	if err := json.Unmarshal(numPub.payload, &numPayload); err != nil {
+		t.Fatalf("unmarshal number payload: %v", err)
+	}
+	if numPayload["min"] != 10.0 || numPayload["max"] != 80.0 || numPayload["step"] != 5.0 ||
+		numPayload["unit_of_measurement"] != "%" || numPayload["expire_after"] != 750.0 {
+		t.Fatalf("unexpected number payload: %v", numPayload)
 	}
 }
