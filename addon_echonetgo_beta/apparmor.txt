@@ -25,7 +25,7 @@ profile echonetgo flags=(attach_disconnected,mediate_deleted) {
   /dev/tty rw,
 
   # Bashio & temp
-  /usr/lib/bashio/** rix,
+  /usr/lib/bashio/{,**} rix,
   /tmp/{,**} rwk,
 
   # Add-on data
@@ -41,12 +41,15 @@ profile echonetgo flags=(attach_disconnected,mediate_deleted) {
   /usr/share/echonetgo/{,**} r,
   /etc/ssl/{,**} r,
   /etc/ca-certificates/** r,
+  /usr/share/ca-certificates/{,**} r,
+  /etc/alpine-release r,
+  /etc/os-release r,
 
   # Runtime proc/sys reads (Go runtime & net.Interfaces)
   /proc/@{pid}/** r,
   /proc/stat r,
-  /sys/fs/cgroup/** r,
-  /proc/net/** r,
+  /sys/fs/cgroup/{,**} r,
+  /proc/net/{,**} r,
   /proc/sys/net/core/somaxconn r,
   /sys/kernel/mm/transparent_hugepage/hpage_pmd_size r,
 

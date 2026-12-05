@@ -7,7 +7,7 @@ For architecture details, device classes, and standalone usage, see the main pro
 This add-on uses Home Assistant's isolated **`addon_config:ro`** mount. Your add-on configuration folder on the Home Assistant host is `/addon_configs/<slug>/` (for example `/addon_configs/<repo_hash>_echonetgo/` or `/addon_configs/<repo_hash>_echonetgo_beta/`), which appears inside the container as `/config/` (read-only).
 
 1. Create `/addon_configs/<slug>/devices.yaml` on your Home Assistant host (using [`etc/devices.example.yaml`](https://github.com/inexcession/EchonetGO/blob/main/etc/devices.example.yaml) as a template).
-2. Open **Settings → Add-ons → EchonetGO → Configuration** in the Home Assistant UI.
+2. Open **Settings → Add-ons → EchonetGO (Beta) → Configuration** in the Home Assistant UI.
 3. Set `mqtt_broker` (and `mqtt_username` / `mqtt_password` if your broker requires authentication).
 4. Start the add-on.
 
@@ -34,7 +34,7 @@ All 12 options are configured in the Home Assistant Add-on **Configuration** tab
 
 MQTT configuration is handled exclusively via the **Add-on Configuration UI** in Home Assistant (no Supervisor API permissions are required):
 
-1. Go to **Settings → Add-ons → EchonetGO → Configuration**.
+1. Go to **Settings → Add-ons → EchonetGO (Beta) → Configuration**.
 2. Fill in your broker details:
    - `mqtt_broker`: e.g. `tcp://core-mosquitto:1883` or `tcp://192.0.2.10:1883`
    - `mqtt_username`: Your MQTT user

@@ -66,7 +66,8 @@ HTTP endpoints:
 | `internal/logging/` | Leveled logger (`ECHONET_LOG_LEVEL`) |
 | `etc/devices.example.yaml` | Example device list — copy to `etc/devices.yaml` (standalone) or `/addon_configs/<slug>/devices.yaml` (HA add-on) |
 | `etc/specs/*.yaml` | One file per device class (e.g. `home_ac`, `storage_battery`, `power_dist_board`); vendor overrides named `{class}_{manufacturer_hex}.yaml` |
-| `addon_echonetgo/` | Home Assistant add-on: `config.yaml`, `Dockerfile`, `apparmor.txt`, `translations/en.yaml`, `rootfs/run.sh`, docs |
+| `addon_echonetgo/` | Stable Home Assistant add-on: `config.yaml`, `Dockerfile`, `apparmor.txt`, `translations/en.yaml`, `rootfs/run.sh`, docs |
+| `addon_echonetgo_beta/` | EchonetGO (Beta) Home Assistant add-on package and release candidate documentation |
 | `tools/` | Standalone Python scripts: `echonet_probe.py` (active device testing), `echonet_listen.py` (passive multicast listener) |
 
 ## Architecture

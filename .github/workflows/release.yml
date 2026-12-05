@@ -2,7 +2,6 @@ name: Build & Publish Add-on Images
 
 on:
   push:
-    branches: [main]
     tags: ['v*']
   workflow_dispatch:
 
@@ -32,7 +31,11 @@ jobs:
           ref = ENV.fetch("GITHUB_REF_NAME")
           tag = ENV.fetch("GITHUB_REF_TYPE") == "tag"
           manual = ENV.fetch("GITHUB_EVENT_NAME") == "workflow_dispatch"
-          abort "Beta dispatch and branch builds require main" if (manual || !tag) && ENV.fetch("GITHUB_REF") != "refs/heads/main"
+          if manual
+            abort "Beta dispatch requires main" unless ENV.fetch("GITHUB_REF") == "refs/heads/main"
+          else
+            abort "Release requires a pushed tag" unless ENV.fetch("GITHUB_EVENT_NAME") == "push" && tag
+          end
 
           number = /(?:0|[1-9][0-9]*)/
           semver = /#{number}\.#{number}\.#{number}/
