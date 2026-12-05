@@ -60,7 +60,7 @@ jobs:
           path: addon_echonetgo
       - uses: docker/setup-buildx-action@v3
       - name: Build Beta without publishing
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: addon_echonetgo_beta/Dockerfile
@@ -68,7 +68,7 @@ jobs:
           push: false
       - name: Build Stable without publishing
         if: steps.stable.outputs.promoted == 'true'
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: addon_echonetgo/Dockerfile
