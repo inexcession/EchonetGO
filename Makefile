@@ -3,6 +3,8 @@
 BIN_DIR := bin
 BINARY := $(BIN_DIR)/echonetgo
 CMD_DIR := ./cmd/echonetgo
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+LDFLAGS := -s -w -X main.version=$(VERSION)
 
 GO ?= go
 GOFMT ?= gofmt
@@ -12,7 +14,7 @@ all: check build
 
 build:
 	@mkdir -p $(BIN_DIR)
-	$(GO) build -o $(BINARY) $(CMD_DIR)
+	$(GO) build -ldflags="$(LDFLAGS)" -o $(BINARY) $(CMD_DIR)
 
 check: fmt-check tidy-check vet lint test
 

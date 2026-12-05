@@ -60,6 +60,7 @@ env/
 .agents/
 gha-creds-*.json
 CLAUDE.md
+.claude
 .claude/
 .ai/
 
@@ -69,3 +70,4 @@ echonet_specs/MRA_*/
 # Exclude other local files
 TODO.txt
 plan.txt
+honest_review.txt

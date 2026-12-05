@@ -8,14 +8,15 @@ url: "https://github.com/inexcession/EchonetGO"
 arch:
   - aarch64
   - amd64
+startup: application
+boot: auto
 init: false
-hassio_api: true
 host_network: true
 apparmor: true
 map:
-  - config:ro
+  - addon_config:ro
 options:
-  devices_path: "/config/echonetgo/devices.yaml"
+  devices_path: "/config/devices.yaml"
   log_level: "info"
   mqtt_broker: ""
   mqtt_username: ""
@@ -34,7 +35,7 @@ schema:
   mqtt_username: "str?"
   mqtt_password: "password?"
   listen_addr: "str"
-  scrape_timeout_sec: "int"
+  scrape_timeout_sec: "int(1,120)"
   strict_source_port_3610: "bool"
   metrics_enabled: "bool"
   notifications_enabled: "bool"

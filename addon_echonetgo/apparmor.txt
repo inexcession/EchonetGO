@@ -1,27 +1,30 @@
 #include <tunables/global>
 
-profile addon_echonetgo flags=(attach_disconnected,mediate_deleted) {
+profile echonetgo flags=(attach_disconnected,mediate_deleted) {
   #include <abstractions/base>
+  #include <abstractions/nameservice>
 
-  # Capabilities
-  file,
-  signal (send) set=(kill,term,int,hup,cont),
+  # Signals
+  signal (send,receive) set=(kill,term,int,hup,cont),
 
   # S6-Overlay
-  /init ix,
-  /bin/** ix,
-  /usr/bin/** ix,
-  /run/{s6,s6-rc*,service}/** ix,
-  /package/** ix,
-  /command/** ix,
+  /init rix,
+  /run.sh rix,
+  /bin/** rix,
+  /usr/bin/** rix,
+  /run/{s6,s6-rc*,service}/** rix,
+  /package/** rix,
+  /command/** rix,
+  /etc/s6-overlay/** r,
   /etc/services.d/** rwix,
   /etc/cont-init.d/** rwix,
   /etc/cont-finish.d/** rwix,
+  /var/run/s6/** rwk,
   /run/{,**} rwk,
   /dev/tty rw,
 
-  # Bashio
-  /usr/lib/bashio/** ix,
+  # Bashio & temp
+  /usr/lib/bashio/** rix,
   /tmp/** rwk,
 
   # Add-on data
@@ -33,14 +36,23 @@ profile addon_echonetgo flags=(attach_disconnected,mediate_deleted) {
   # Config (read-only)
   /config/** r,
 
-  # Device specs
+  # Device specs & TLS certs
   /usr/share/echonetgo/** r,
+  /etc/ssl/certs/** r,
+  /etc/ca-certificates/** r,
 
-  # Network: UDP (ECHONET Lite multicast + unicast), TCP (MQTT, HTTP)
+  # Runtime proc/sys reads (Go runtime & net.Interfaces)
+  /proc/@{pid}/** r,
+  /proc/net/** r,
+  /proc/sys/net/core/somaxconn r,
+  /sys/kernel/mm/transparent_hugepage/hpage_pmd_size r,
+
+  # Network: UDP (ECHONET Lite multicast + unicast), TCP (MQTT, HTTP), Netlink (interface enumeration)
   network inet dgram,
   network inet stream,
   network inet6 dgram,
   network inet6 stream,
+  network netlink raw,
 
   # Deny dangerous paths
   deny /root/** rwx,

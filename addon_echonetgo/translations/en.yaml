@@ -1,25 +1,25 @@
-name: EchonetGO
-description: ECHONET Lite polling service in Go. Polls devices, publishes HA entities via MQTT, and serves Prometheus metrics.
-config:
+configuration:
   devices_path:
     name: Devices file path
-    description: Path to the YAML file containing your device list (e.g. /config/echonetgo/devices.yaml).
+    description: Path to the YAML file containing your device list inside the container (e.g. /config/devices.yaml, which maps to /addon_configs/<slug>/devices.yaml on the host).
   log_level:
     name: Log level
     description: Control the amount of detail in the add-on logs.
   mqtt_broker:
     name: MQTT Broker URL
-    description: The URL of your MQTT broker (e.g. tcp://192.168.1.10:1883). Leave empty to use HA supervisor defaults.
+    description: The URL of your MQTT broker (e.g. tcp://core-mosquitto:1883 or tcp://192.0.2.10:1883). Required for Home Assistant MQTT discovery.
   mqtt_username:
     name: MQTT Username
+    description: Username for authenticating with your MQTT broker (leave empty if anonymous access is enabled).
   mqtt_password:
     name: MQTT Password
+    description: Password for authenticating with your MQTT broker.
   listen_addr:
     name: API Listen Address
     description: Address and port for the internal HTTP API and metrics.
   scrape_timeout_sec:
     name: Scrape Timeout
-    description: Timeout in seconds for ECHONET Lite UDP requests.
+    description: Timeout in seconds (1–120) for ECHONET Lite UDP requests.
   strict_source_port_3610:
     name: Strict Source Port (3610)
     description: Force the use of local port 3610 for outgoing requests. Required for some Mitsubishi and Daikin adapters.
@@ -34,4 +34,4 @@ config:
     description: Always poll all properties even if they were recently updated via a notification.
   multicast_interfaces:
     name: Multicast Interfaces
-    description: Comma-separated list of interface names (e.g. eth0,eth1) to join for multicast. Leave empty for all.
+    description: Comma-separated list of interface names (e.g. eth0,end0.10) or IPv4 addresses to join for multicast. Leave empty to auto-detect all suitable interfaces.
