@@ -164,88 +164,31 @@ func parseDeviceYAML(data []byte) (*DeviceSpec, error) {
 // parseMetricSpec parses and validates a single metric YAML definition, applying
 // defaults for constraints, enum labels, and Home Assistant discovery metadata.
 func parseMetricSpec(m metricYAML, devInterval time.Duration, eoj [3]byte) (*MetricSpec, error) {
-	if m.Size != 0 && m.Size != 1 && m.Size != 2 && m.Size != 4 {
-		return nil, fmt.Errorf("metric %s: size must be 0 (auto), 1, 2, or 4", m.Name)
-	}
-	if m.Type != "gauge" && m.Type != "counter" {
-		return nil, fmt.Errorf("metric %s: type must be gauge or counter", m.Name)
-	}
-	if m.EPC < 0 || m.EPC > 0xFF {
-		return nil, fmt.Errorf("metric %s: epc must be in range 0..255, got %d", m.Name, m.EPC)
-	}
-	if m.Offset < 0 {
-		return nil, fmt.Errorf("metric %s: offset must be non-negative, got %d", m.Name, m.Offset)
-	}
-	if m.MultiplierEPC < 0 || m.MultiplierEPC > 0xFF {
-		return nil, fmt.Errorf("metric %s: multiplier_epc must be in range 0..255, got %d", m.Name, m.MultiplierEPC)
-	}
-	if m.MultiplierEPC != 0 && len(m.MultiplierMap) == 0 {
-		return nil, fmt.Errorf("metric %s: multiplier_epc set but multiplier_map is empty", m.Name)
-	}
-	if m.NumberMin != nil && m.NumberMax != nil && *m.NumberMin >= *m.NumberMax {
-		return nil, fmt.Errorf("metric %s: number_min must be less than number_max", m.Name)
-	}
-	if m.SetMode != "" && m.SetMode != "setc" && m.SetMode != "seti" {
-		return nil, fmt.Errorf("metric %s: set_mode must be \"setc\" or \"seti\", got %q", m.Name, m.SetMode)
-	}
-	if m.PreSet != nil {
-		if m.PreSet.EPC < 0 || m.PreSet.EPC > 0xFF {
-			return nil, fmt.Errorf("metric %s: pre_set.epc must be in range 0..255, got %d", m.Name, m.PreSet.EPC)
-		}
+	if err := validateMetricYAML(m); err != nil {
+		return nil, err
 	}
 	scale := m.Scale
 	if scale == 0 {
 		scale = 1
 	}
-	var enum map[int]string
-	if len(m.Enum) > 0 {
-		if scale != 1 {
-			return nil, fmt.Errorf("metric %s: enum mapping requires scale=1, got %v", m.Name, scale)
-		}
-		enum = make(map[int]string, len(m.Enum))
-		for rawValue, label := range m.Enum {
-			if label == "" {
-				return nil, fmt.Errorf("metric %s: enum label must not be empty for value %d", m.Name, rawValue)
-			}
-			if m.Size != 0 && !enumValueFits(rawValue, m.Size, m.Signed) {
-				return nil, fmt.Errorf("metric %s: enum value %d doesn't fit size=%d signed=%t", m.Name, rawValue, m.Size, m.Signed)
-			}
-			enum[rawValue] = label
-		}
+	enum, reverseEnum, err := parseMetricEnum(m, scale)
+	if err != nil {
+		return nil, err
 	}
-	// The encoder rounds scaled values assuming a negative power-of-ten scale
-	// (e.g. 0.1, 0.01). A non-power-of-ten scale<1 (e.g. 0.25) would round to
-	// the wrong precision, so reject it at load rather than silently mis-round.
-	// (Enum metrics already require scale=1 above, so this only governs
-	// non-enum numeric metrics.)
-	if scale > 0 && scale < 1 {
-		digits := int(math.Ceil(-math.Log10(scale)))
-		if math.Abs(math.Pow(10, -float64(digits))-scale) > 1e-12 {
-			return nil, fmt.Errorf("metric %s: scale %v must be a negative power of ten (e.g. 0.1, 0.01)", m.Name, scale)
-		}
+	if err := validateMetricScale(m.Name, scale); err != nil {
+		return nil, err
 	}
 	help := m.Help
 	if help == "" {
 		help = LookupEPCName(eoj, byte(m.EPC))
 	}
-	interval := devInterval
-	if m.ScrapeInterval != "" {
-		d, err := time.ParseDuration(m.ScrapeInterval)
-		if err != nil {
-			return nil, fmt.Errorf("metric %s scrape_interval %q: %w", m.Name, m.ScrapeInterval, err)
-		}
-		if d <= 0 {
-			return nil, fmt.Errorf("metric %s scrape_interval must be positive", m.Name)
-		}
-		interval = d
+	interval, err := parseMetricInterval(m.Name, m.ScrapeInterval, devInterval)
+	if err != nil {
+		return nil, err
 	}
 	haDevice, haState, haUnit := m.HADeviceClass, m.HAStateClass, m.HAUnit
 	if haDevice == "" {
 		haDevice, haState, haUnit = inferHAMetadata(m.Name, m.Type, len(m.Enum) > 0)
-	}
-	reverseEnum := make(map[string]int, len(enum))
-	for raw, label := range enum {
-		reverseEnum[label] = raw
 	}
 	var preSetEPC byte
 	var preSetValue int
@@ -278,6 +221,88 @@ func parseMetricSpec(m metricYAML, devInterval time.Duration, eoj [3]byte) (*Met
 		ExcludeSet:     m.ExcludeSet,
 		SetMode:        m.SetMode,
 	}, nil
+}
+
+func validateMetricYAML(m metricYAML) error {
+	if m.Size != 0 && m.Size != 1 && m.Size != 2 && m.Size != 4 {
+		return fmt.Errorf("metric %s: size must be 0 (auto), 1, 2, or 4", m.Name)
+	}
+	if m.Type != "gauge" && m.Type != "counter" {
+		return fmt.Errorf("metric %s: type must be gauge or counter", m.Name)
+	}
+	if m.EPC < 0 || m.EPC > 0xFF {
+		return fmt.Errorf("metric %s: epc must be in range 0..255, got %d", m.Name, m.EPC)
+	}
+	if m.Offset < 0 {
+		return fmt.Errorf("metric %s: offset must be non-negative, got %d", m.Name, m.Offset)
+	}
+	if m.MultiplierEPC < 0 || m.MultiplierEPC > 0xFF {
+		return fmt.Errorf("metric %s: multiplier_epc must be in range 0..255, got %d", m.Name, m.MultiplierEPC)
+	}
+	if m.MultiplierEPC != 0 && len(m.MultiplierMap) == 0 {
+		return fmt.Errorf("metric %s: multiplier_epc set but multiplier_map is empty", m.Name)
+	}
+	if m.NumberMin != nil && m.NumberMax != nil && *m.NumberMin >= *m.NumberMax {
+		return fmt.Errorf("metric %s: number_min must be less than number_max", m.Name)
+	}
+	if m.SetMode != "" && m.SetMode != "setc" && m.SetMode != "seti" {
+		return fmt.Errorf("metric %s: set_mode must be \"setc\" or \"seti\", got %q", m.Name, m.SetMode)
+	}
+	if m.PreSet != nil && (m.PreSet.EPC < 0 || m.PreSet.EPC > 0xFF) {
+		return fmt.Errorf("metric %s: pre_set.epc must be in range 0..255, got %d", m.Name, m.PreSet.EPC)
+	}
+	return nil
+}
+
+func parseMetricEnum(m metricYAML, scale float64) (map[int]string, map[string]int, error) {
+	if len(m.Enum) == 0 {
+		return nil, make(map[string]int), nil
+	}
+	if scale != 1 {
+		return nil, nil, fmt.Errorf("metric %s: enum mapping requires scale=1, got %v", m.Name, scale)
+	}
+	enum := make(map[int]string, len(m.Enum))
+	reverseEnum := make(map[string]int, len(m.Enum))
+	for rawValue, label := range m.Enum {
+		if label == "" {
+			return nil, nil, fmt.Errorf("metric %s: enum label must not be empty for value %d", m.Name, rawValue)
+		}
+		if m.Size != 0 && !enumValueFits(rawValue, m.Size, m.Signed) {
+			return nil, nil, fmt.Errorf("metric %s: enum value %d doesn't fit size=%d signed=%t", m.Name, rawValue, m.Size, m.Signed)
+		}
+		enum[rawValue] = label
+		reverseEnum[label] = rawValue
+	}
+	return enum, reverseEnum, nil
+}
+
+func validateMetricScale(name string, scale float64) error {
+	// The encoder rounds scaled values assuming a negative power-of-ten scale
+	// (e.g. 0.1, 0.01). A non-power-of-ten scale<1 (e.g. 0.25) would round to
+	// the wrong precision, so reject it at load rather than silently mis-round.
+	// (Enum metrics already require scale=1 above, so this only governs
+	// non-enum numeric metrics.)
+	if scale > 0 && scale < 1 {
+		digits := int(math.Ceil(-math.Log10(scale)))
+		if math.Abs(math.Pow(10, -float64(digits))-scale) > 1e-12 {
+			return fmt.Errorf("metric %s: scale %v must be a negative power of ten (e.g. 0.1, 0.01)", name, scale)
+		}
+	}
+	return nil
+}
+
+func parseMetricInterval(name, rawInterval string, devInterval time.Duration) (time.Duration, error) {
+	if rawInterval == "" {
+		return devInterval, nil
+	}
+	d, err := time.ParseDuration(rawInterval)
+	if err != nil {
+		return 0, fmt.Errorf("metric %s scrape_interval %q: %w", name, rawInterval, err)
+	}
+	if d <= 0 {
+		return 0, fmt.Errorf("metric %s scrape_interval must be positive", name)
+	}
+	return d, nil
 }
 
 // mergeSuperClass injects canonical Super Class metrics into spec. Class (and
@@ -444,10 +469,10 @@ func inferHAMetadata(name, metricType string, hasEnum bool) (deviceClass, stateC
 func enumValueFits(v int, size int, signed bool) bool {
 	bits := size * 8
 	if signed {
-		min := -(1 << (bits - 1))
-		max := (1 << (bits - 1)) - 1
-		return v >= min && v <= max
+		minVal := -(1 << (bits - 1))
+		maxVal := (1 << (bits - 1)) - 1
+		return v >= minVal && v <= maxVal
 	}
-	max := (1 << bits) - 1
-	return v >= 0 && v <= max
+	maxVal := (1 << bits) - 1
+	return v >= 0 && v <= maxVal
 }
