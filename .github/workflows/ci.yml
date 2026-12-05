@@ -58,7 +58,7 @@ jobs:
         if: steps.stable.outputs.promoted == 'true'
         with:
           path: addon_echonetgo
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
       - name: Build Beta without publishing
         uses: docker/build-push-action@v6
         with:
