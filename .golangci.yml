@@ -20,9 +20,14 @@ linters:
     - nilerr
     - errcheck
     - copyloopvar
+    - errorlint
+    - gosec
   settings:
     govet:
       enable-all: false
+    gosec:
+      excludes:
+        - G115 # ECHONET Lite binary wire encoding and range-validated EPC byte conversions
     funlen:
       lines: 120
       statements: 70

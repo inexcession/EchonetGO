@@ -56,7 +56,7 @@ func GetRequest(tid uint16, eoj [3]byte, epcs []byte) []byte {
 	n := 4 + 2 + 3 + 3 + 1 + 1 + 2*len(epcs)
 	b := make([]byte, 0, n)
 	b = append(b, ehd1, ehd2)
-	b = append(b, byte(tid>>8), byte(tid))
+	b = binary.BigEndian.AppendUint16(b, tid)
 	b = append(b, seojController, seojClass, seojInstance)
 	b = append(b, eoj[0], eoj[1], eoj[2])
 	b = append(b, esvGet)
@@ -72,7 +72,7 @@ func buildSetRequest(tid uint16, eoj [3]byte, esv, epc byte, edt []byte) []byte 
 	n := 4 + 2 + 3 + 3 + 1 + 1 + 2 + len(edt)
 	b := make([]byte, 0, n)
 	b = append(b, ehd1, ehd2)
-	b = append(b, byte(tid>>8), byte(tid))
+	b = binary.BigEndian.AppendUint16(b, tid)
 	b = append(b, seojController, seojClass, seojInstance)
 	b = append(b, eoj[0], eoj[1], eoj[2])
 	b = append(b, esv)
@@ -127,19 +127,19 @@ func parseFrame(data []byte) (tid uint16, esv byte, props []Property, err error)
 	tid = binary.BigEndian.Uint16(data[2:4])
 	esv = data[10]
 	opc := int(data[11])
-	pos := 12
-	for i := 0; i < opc && pos+2 <= len(data); i++ {
-		epc := data[pos]
-		pdc := data[pos+1]
-		pos += 2
+	rem := data[12:]
+	for i := 0; i < opc && len(rem) >= 2; i++ {
+		epc := rem[0]
+		pdc := rem[1]
+		rem = rem[2:]
 		edtLen := int(pdc)
-		if pos+edtLen > len(data) {
+		if edtLen > len(rem) {
 			clientLog.Warnf("malformed frame: truncated property data for EPC=0x%02x PDC=%d", epc, pdc)
 			break
 		}
 		edt := make([]byte, edtLen)
-		copy(edt, data[pos:pos+edtLen])
-		pos += edtLen
+		copy(edt, rem[:edtLen])
+		rem = rem[edtLen:]
 		props = append(props, Property{EPC: epc, PDC: pdc, EDT: edt})
 	}
 	return tid, esv, props, nil
@@ -253,6 +253,9 @@ func (f *INFFrame) IsNotification() bool {
 // ParseINFFrame parses a raw ECHONET Lite frame into an INFFrame,
 // extracting SEOJ, DEOJ, and properties regardless of ESV type.
 func ParseINFFrame(data []byte) (*INFFrame, error) {
+	if len(data) < minResponseLen {
+		return nil, fmt.Errorf("response too short: %d", len(data))
+	}
 	tid, esv, props, err := parseFrame(data)
 	if err != nil {
 		return nil, err
@@ -270,7 +273,7 @@ func ParseINFFrame(data []byte) (*INFFrame, error) {
 func BuildINFCRes(inf *INFFrame) []byte {
 	b := make([]byte, 0, 12+3*len(inf.Props))
 	b = append(b, ehd1, ehd2)
-	b = append(b, byte(inf.TID>>8), byte(inf.TID))
+	b = binary.BigEndian.AppendUint16(b, inf.TID)
 	b = append(b, seojController, seojClass, seojInstance)
 	b = append(b, inf.SEOJ[0], inf.SEOJ[1], inf.SEOJ[2])
 	b = append(b, esvINFCRes)

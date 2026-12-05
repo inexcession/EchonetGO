@@ -116,7 +116,7 @@ devices:
     ip: 10.0.0.2
     class: home_solar
 `
-	if err := os.WriteFile(devFile, []byte(content), 0644); err != nil {
+	if err := os.WriteFile(devFile, []byte(content), 0600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("ECHONET_DEVICES_PATH", devFile)

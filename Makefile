@@ -5,6 +5,7 @@ BINARY := $(BIN_DIR)/echonetgo
 CMD_DIR := ./cmd/echonetgo
 
 GO ?= go
+GOFMT ?= gofmt
 GOLANGCI_LINT ?= golangci-lint
 
 all: check build
@@ -20,7 +21,9 @@ fmt:
 
 fmt-check:
 	@echo "Checking formatting..."
-	@unformatted=$$(gofmt -l $$(find . -name '*.go' -not -path './.*')); \
+	@set -e; \
+	files=$$(find . -name '*.go' -not -path './.*'); \
+	unformatted=$$($(GOFMT) -l $$files); \
 	if [ -n "$$unformatted" ]; then \
 		echo "The following files are not formatted:"; \
 		echo "$$unformatted"; \

@@ -275,7 +275,7 @@ func (t *Transport) Send(ctx context.Context, addr string, req []byte, tid uint1
 		echonetPort, t.hostLabel(hostKey), err)
 	resp, fallbackErr := t.sendFromPort(ctx, host, req, tid, hostKey, 0, timeout)
 	if fallbackErr != nil {
-		return nil, fmt.Errorf("failed local UDP port %d (%v), ephemeral fallback also failed: %w",
+		return nil, fmt.Errorf("failed local UDP port %d (%w), ephemeral fallback also failed: %w",
 			echonetPort, err, fallbackErr)
 	}
 	return resp, nil

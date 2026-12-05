@@ -279,7 +279,7 @@ metrics:
     scale: 1
     type: gauge
 `)
-	if err := os.WriteFile(filepath.Join(dir, "home_solar.yaml"), yaml, 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "home_solar.yaml"), yaml, 0600); err != nil {
 		t.Fatal(err)
 	}
 	specs, err := Load(dir)
@@ -326,7 +326,7 @@ metrics:
       0x31: off
       0x99: custom_state
 `)
-	if err := os.WriteFile(filepath.Join(dir, "home_ac.yaml"), yaml, 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "home_ac.yaml"), yaml, 0600); err != nil {
 		t.Fatal(err)
 	}
 	specs, err := Load(dir)
