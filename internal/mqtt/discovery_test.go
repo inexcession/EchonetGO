@@ -157,7 +157,10 @@ func TestPublishWritableDiscovery(t *testing.T) {
 		"read_only_num":                 {Value: 1},
 	}
 
-	p.publishWritableDiscovery(dev, device, availTopic, metricSpecs, writable, &specs.ClimateSpec{ModeEPC: 0xB0}, nil, metrics)
+	gotCount := p.publishWritableDiscovery(dev, device, availTopic, metricSpecs, writable, &specs.ClimateSpec{ModeEPC: 0xB0}, nil, metrics, nil)
+	if gotCount != 4 {
+		t.Fatalf("publishWritableDiscovery returned %d, want 4", gotCount)
+	}
 
 	if len(fc.publishes) != 4 {
 		t.Fatalf("got %d publishes, want 4: %+v", len(fc.publishes), fc.publishes)
@@ -224,5 +227,102 @@ func TestPublishWritableDiscovery(t *testing.T) {
 	if numPayload["min"] != 10.0 || numPayload["max"] != 80.0 || numPayload["step"] != 5.0 ||
 		numPayload["unit_of_measurement"] != "%" || numPayload["expire_after"] != 750.0 {
 		t.Fatalf("unexpected number payload: %v", numPayload)
+	}
+}
+
+func TestEnsureDiscovery_IncrementalWritableMetricsAcrossScrapeIntervals(t *testing.T) {
+	fc := &fakeMQTTClient{}
+	p := &Publisher{
+		client:            fc,
+		topicPrefix:       "echonetgo",
+		discoveryPrefix:   "homeassistant",
+		swVersion:         "dev",
+		published:         make(map[string]string),
+		publishedWritable: make(map[string]map[string]struct{}),
+		infoSkips:         make(map[string]int),
+	}
+
+	dev := config.Device{Name: "epcube_battery"}
+	info := echonet.DeviceInfo{
+		Manufacturer:     "Eternalplanet Energy (EP Cube)",
+		ManufacturerCode: "000131",
+		ProductCode:      "EP Cube Battery",
+		UID:              "uid123",
+	}
+	metricSpecs := []specs.MetricSpec{
+		{
+			EPC:            0xC1,
+			Name:           "discharge_amount_setting_value",
+			Size:           2,
+			ScrapeInterval: 1 * time.Minute,
+		},
+		{
+			EPC:            0xDA,
+			Name:           "operation_mode_setting",
+			ScrapeInterval: 10 * time.Minute,
+			Enum:           map[int]string{0x41: "charging", 0x42: "discharging", 0x44: "standby"},
+			ReverseEnum:    map[string]int{"charging": 0x41, "discharging": 0x42, "standby": 0x44},
+		},
+	}
+	writable := map[byte]struct{}{0xC1: {}, 0xDA: {}}
+
+	// 1. Initial 1m scrape arrives before 10m scrape: wipes, publishes both sensors + 1 number.
+	metrics1m := map[string]echonet.MetricValue{
+		"discharge_amount_setting_value": {Value: 50},
+	}
+	p.ensureDiscovery(dev, info, metricSpecs, writable, nil, nil, metrics1m)
+
+	var gotNumber bool
+	for _, pub := range fc.publishes {
+		if pub.topic == "homeassistant/number/epcube_battery_discharge_amount_setting_value/config" && len(pub.payload) > 0 {
+			gotNumber = true
+		}
+		if pub.topic == "homeassistant/select/epcube_battery_operation_mode_setting/config" && len(pub.payload) > 0 {
+			t.Fatal("did not expect operation_mode_setting select before its metric arrived")
+		}
+	}
+	if !gotNumber {
+		t.Fatal("expected initial number discovery publish for discharge_amount_setting_value")
+	}
+
+	// 2. 10m scrape finishes with identical info & writable map: must NOT wipe or republish
+	// sensors/number, and MUST publish ONLY the newly arrived select entity.
+	fc.publishes = nil
+	metricsAll := map[string]echonet.MetricValue{
+		"discharge_amount_setting_value": {Value: 50},
+		"operation_mode_setting":         {Value: 0x44, EnumLabel: "standby"},
+	}
+	p.ensureDiscovery(dev, info, metricSpecs, writable, nil, nil, metricsAll)
+
+	if len(fc.publishes) != 1 {
+		t.Fatalf("incremental publish count = %d, want 1: %+v", len(fc.publishes), fc.publishes)
+	}
+	if fc.publishes[0].topic != "homeassistant/select/epcube_battery_operation_mode_setting/config" || len(fc.publishes[0].payload) == 0 {
+		t.Fatalf("unexpected incremental publish: %+v", fc.publishes[0])
+	}
+
+	// 3. Subsequent poll with same metrics publishes nothing.
+	fc.publishes = nil
+	p.ensureDiscovery(dev, info, metricSpecs, writable, nil, nil, metricsAll)
+	if len(fc.publishes) != 0 {
+		t.Fatalf("expected 0 publishes when all writable metrics already published, got %d", len(fc.publishes))
+	}
+
+	// 4. Info key change triggers full wipe + republish including both writable entities.
+	fc.publishes = nil
+	info.ProductCode = "EP Cube Battery v2"
+	p.ensureDiscovery(dev, info, metricSpecs, writable, nil, nil, metricsAll)
+
+	var republishedNum, republishedSel bool
+	for _, pub := range fc.publishes {
+		if pub.topic == "homeassistant/number/epcube_battery_discharge_amount_setting_value/config" && len(pub.payload) > 0 {
+			republishedNum = true
+		}
+		if pub.topic == "homeassistant/select/epcube_battery_operation_mode_setting/config" && len(pub.payload) > 0 {
+			republishedSel = true
+		}
+	}
+	if !republishedNum || !republishedSel {
+		t.Fatalf("expected both writable entities republished after infoKey change (num=%v sel=%v)", republishedNum, republishedSel)
 	}
 }

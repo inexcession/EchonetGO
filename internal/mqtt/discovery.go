@@ -111,31 +111,31 @@ func (p *Publisher) ensureDiscovery(dev config.Device, info echonet.DeviceInfo, 
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
+	if p.published == nil {
+		p.published = make(map[string]string)
+	}
+	if p.publishedWritable == nil {
+		p.publishedWritable = make(map[string]map[string]struct{})
+	}
+
 	key := dev.Name
 	writableCount := -1
 	if writable != nil {
 		writableCount = len(writable)
 	}
 	infoKey := fmt.Sprintf("%s|%s|w:%d", info.Manufacturer, info.ProductCode, writableCount)
+	availTopic := fmt.Sprintf("%s/%s/availability", p.topicPrefix, dev.Name)
+	device := p.buildHADevice(dev, info)
+
 	if prev, ok := p.published[key]; ok && prev == infoKey {
+		p.ensureWritableDiscovery(dev, device, availTopic, metricSpecs, writable, climateSpec, lightSpec, metrics)
 		return
 	}
 
-	device := haDevice{
-		Identifiers:  []string{"echonetgo_" + dev.Name},
-		Name:         friendlyName(dev.Name),
-		Manufacturer: info.Manufacturer,
-		Model:        info.ProductCode,
-		SWVersion:    p.swVersion,
-		ViaDevice:    "echonetgo",
-	}
-	if info.UID != "" {
-		device.Identifiers = append(device.Identifiers, info.UID+"_"+dev.Name)
-	}
-
 	p.wipeDeviceDiscovery(dev, metricSpecs)
+	publishedSet := make(map[string]struct{})
+	p.publishedWritable[key] = publishedSet
 
-	availTopic := fmt.Sprintf("%s/%s/availability", p.topicPrefix, dev.Name)
 	stateTopic := fmt.Sprintf("%s/%s/state", p.topicPrefix, dev.Name)
 
 	for _, ms := range metricSpecs {
@@ -157,7 +157,7 @@ func (p *Publisher) ensureDiscovery(dev config.Device, info echonet.DeviceInfo, 
 		}
 	}
 	if writable != nil {
-		p.publishWritableDiscovery(dev, device, availTopic, metricSpecs, writable, climateSpec, lightSpec, metrics)
+		p.publishWritableDiscovery(dev, device, availTopic, metricSpecs, writable, climateSpec, lightSpec, metrics, publishedSet)
 	}
 	if climateSpec != nil {
 		p.publishClimateDiscovery(dev, device, availTopic, climateSpec, metricSpecs)
@@ -167,6 +167,35 @@ func (p *Publisher) ensureDiscovery(dev config.Device, info echonet.DeviceInfo, 
 	}
 	p.published[key] = infoKey
 	mqttLog.Infof("published discovery for %s (%d sensors, mfg=%q [%s] model=%q)", dev.Name, len(metricSpecs), info.Manufacturer, info.ManufacturerCode, info.ProductCode)
+}
+
+func (p *Publisher) buildHADevice(dev config.Device, info echonet.DeviceInfo) haDevice {
+	device := haDevice{
+		Identifiers:  []string{"echonetgo_" + dev.Name},
+		Name:         friendlyName(dev.Name),
+		Manufacturer: info.Manufacturer,
+		Model:        info.ProductCode,
+		SWVersion:    p.swVersion,
+		ViaDevice:    "echonetgo",
+	}
+	if info.UID != "" {
+		device.Identifiers = append(device.Identifiers, info.UID+"_"+dev.Name)
+	}
+	return device
+}
+
+func (p *Publisher) ensureWritableDiscovery(dev config.Device, device haDevice, availTopic string, metricSpecs []specs.MetricSpec, writable map[byte]struct{}, climateSpec *specs.ClimateSpec, lightSpec *specs.LightSpec, metrics map[string]echonet.MetricValue) {
+	if writable == nil {
+		return
+	}
+	publishedSet := p.publishedWritable[dev.Name]
+	if publishedSet == nil {
+		publishedSet = make(map[string]struct{})
+		p.publishedWritable[dev.Name] = publishedSet
+	}
+	if n := p.publishWritableDiscovery(dev, device, availTopic, metricSpecs, writable, climateSpec, lightSpec, metrics, publishedSet); n > 0 {
+		mqttLog.Infof("published %d additional writable discovery entities for %s", n, dev.Name)
+	}
 }
 
 // buildSensorPayload builds the HA auto-discovery payload for a single metric sensor.
@@ -266,8 +295,14 @@ func (p *Publisher) publishClimateDiscovery(dev config.Device, device haDevice, 
 	mqttLog.Infof("published climate discovery for %s", dev.Name)
 }
 
-func (p *Publisher) publishWritableDiscovery(dev config.Device, device haDevice, availTopic string, metricSpecs []specs.MetricSpec, writable map[byte]struct{}, climateSpec *specs.ClimateSpec, lightSpec *specs.LightSpec, metrics map[string]echonet.MetricValue) {
+func (p *Publisher) publishWritableDiscovery(dev config.Device, device haDevice, availTopic string, metricSpecs []specs.MetricSpec, writable map[byte]struct{}, climateSpec *specs.ClimateSpec, lightSpec *specs.LightSpec, metrics map[string]echonet.MetricValue, alreadyPublished map[string]struct{}) int {
+	publishedCount := 0
 	for _, ms := range metricSpecs {
+		if alreadyPublished != nil {
+			if _, ok := alreadyPublished[ms.Name]; ok {
+				continue
+			}
+		}
 		if !isWritableDiscoveryMetric(ms, metrics, writable, climateSpec, lightSpec) {
 			continue
 		}
@@ -278,15 +313,23 @@ func (p *Publisher) publishWritableDiscovery(dev config.Device, device haDevice,
 		objectID := dev.Name + "_" + ms.Name
 		base := fmt.Sprintf("%s/%s/%s/%s", p.topicPrefix, dev.Name, entityType, ms.Name)
 		payload := baseWritablePayload(ms, objectID, base+"/set", base+"/state", availTopic, device)
+		var ok bool
 		switch entityType {
 		case "switch":
-			p.publishSwitchDiscovery(dev.Name, ms.Name, objectID, payload)
+			ok = p.publishSwitchDiscovery(dev.Name, ms.Name, objectID, payload)
 		case "select":
-			p.publishSelectDiscovery(dev.Name, ms, objectID, payload)
+			ok = p.publishSelectDiscovery(dev.Name, ms, objectID, payload)
 		case "number":
-			p.publishNumberDiscovery(dev.Name, ms, objectID, payload)
+			ok = p.publishNumberDiscovery(dev.Name, ms, objectID, payload)
+		}
+		if ok {
+			if alreadyPublished != nil {
+				alreadyPublished[ms.Name] = struct{}{}
+			}
+			publishedCount++
 		}
 	}
+	return publishedCount
 }
 
 func isWritableDiscoveryMetric(ms specs.MetricSpec, metrics map[string]echonet.MetricValue, writable map[byte]struct{}, climateSpec *specs.ClimateSpec, lightSpec *specs.LightSpec) bool {
@@ -311,11 +354,11 @@ func baseWritablePayload(ms specs.MetricSpec, objectID, commandTopic, stateTopic
 	}
 }
 
-func (p *Publisher) publishSwitchDiscovery(devName, metricName, objectID string, payload map[string]any) {
-	p.publishWritableEntityDiscovery("switch", devName, metricName, objectID, payload)
+func (p *Publisher) publishSwitchDiscovery(devName, metricName, objectID string, payload map[string]any) bool {
+	return p.publishWritableEntityDiscovery("switch", devName, metricName, objectID, payload)
 }
 
-func (p *Publisher) publishSelectDiscovery(devName string, ms specs.MetricSpec, objectID string, payload map[string]any) {
+func (p *Publisher) publishSelectDiscovery(devName string, ms specs.MetricSpec, objectID string, payload map[string]any) bool {
 	options := selectOptionsOrdered(ms)
 	if options == nil {
 		options = make([]string, 0, len(ms.ReverseEnum))
@@ -325,10 +368,10 @@ func (p *Publisher) publishSelectDiscovery(devName string, ms specs.MetricSpec, 
 		sort.Strings(options)
 	}
 	payload["options"] = options
-	p.publishWritableEntityDiscovery("select", devName, ms.Name, objectID, payload)
+	return p.publishWritableEntityDiscovery("select", devName, ms.Name, objectID, payload)
 }
 
-func (p *Publisher) publishNumberDiscovery(devName string, ms specs.MetricSpec, objectID string, payload map[string]any) {
+func (p *Publisher) publishNumberDiscovery(devName string, ms specs.MetricSpec, objectID string, payload map[string]any) bool {
 	minVal := 0.0
 	if ms.NumberMin != nil {
 		minVal = *ms.NumberMin
@@ -350,20 +393,22 @@ func (p *Publisher) publishNumberDiscovery(devName string, ms specs.MetricSpec, 
 	if ms.HAUnit != "" {
 		payload["unit_of_measurement"] = ms.HAUnit
 	}
-	p.publishWritableEntityDiscovery("number", devName, ms.Name, objectID, payload)
+	return p.publishWritableEntityDiscovery("number", devName, ms.Name, objectID, payload)
 }
 
-func (p *Publisher) publishWritableEntityDiscovery(entityType, devName, metricName, objectID string, payload map[string]any) {
+func (p *Publisher) publishWritableEntityDiscovery(entityType, devName, metricName, objectID string, payload map[string]any) bool {
 	data, err := json.Marshal(payload)
 	if err != nil {
 		mqttLog.Warnf("marshal %s discovery for %s/%s: %v", entityType, devName, metricName, err)
-		return
+		return false
 	}
 	topic := fmt.Sprintf("%s/%s/%s/config", p.discoveryPrefix, entityType, objectID)
 	token := p.client.Publish(topic, qos, true, data)
 	if token.WaitTimeout(publishTimeout) && token.Error() == nil {
 		mqttLog.Debugf("published %s discovery for %s/%s", entityType, devName, metricName)
+		return true
 	}
+	return false
 }
 
 func (p *Publisher) wipeDeviceDiscovery(dev config.Device, metricSpecs []specs.MetricSpec) {

@@ -34,9 +34,10 @@ type Publisher struct {
 	discoveryPrefix string
 	swVersion       string
 
-	mu        sync.Mutex
-	published map[string]string // tracks device name -> "manufacturer|model" published
-	infoSkips map[string]int    // tracks discovery skips while waiting for device info
+	mu                sync.Mutex
+	published         map[string]string              // tracks device name -> "manufacturer|model|w:N" published
+	publishedWritable map[string]map[string]struct{} // tracks device name -> writable metric names published
+	infoSkips         map[string]int                 // tracks discovery skips while waiting for device info
 
 	muConnect          sync.Mutex
 	onConnectCallbacks []func(pahomqtt.Client)
@@ -57,15 +58,16 @@ func NewPublisher(cfg config.MQTTConfig, swVersion string) (*Publisher, error) {
 		return nil, nil
 	}
 	pub := &Publisher{
-		topicPrefix:     cfg.TopicPrefix,
-		discoveryPrefix: cfg.DiscoveryPrefix,
-		swVersion:       swVersion,
-		published:       make(map[string]string),
-		infoSkips:       make(map[string]int),
-		pending:         make(map[string]poller.DeviceState),
-		wake:            make(chan struct{}, 1),
-		stop:            make(chan struct{}),
-		done:            make(chan struct{}),
+		topicPrefix:       cfg.TopicPrefix,
+		discoveryPrefix:   cfg.DiscoveryPrefix,
+		swVersion:         swVersion,
+		published:         make(map[string]string),
+		publishedWritable: make(map[string]map[string]struct{}),
+		infoSkips:         make(map[string]int),
+		pending:           make(map[string]poller.DeviceState),
+		wake:              make(chan struct{}, 1),
+		stop:              make(chan struct{}),
+		done:              make(chan struct{}),
 	}
 	pub.publishFn = pub.PublishDeviceState
 	go pub.publishWorker()
