@@ -204,7 +204,7 @@ func TestMergeMetrics_NoSyntheticGroup(t *testing.T) {
 
 func TestCache_CapabilityHelpersAndTriggerUpdate(t *testing.T) {
 	c := NewCache()
-	dev := config.Device{Name: "ac_test", IP: "192.168.3.10", Class: "home_ac"}
+	dev := config.Device{Name: "ac_test", IP: "192.0.2.10", Class: "home_ac"}
 
 	if c.HasWritableMap(dev) {
 		t.Fatal("HasWritableMap = true, want false initially")

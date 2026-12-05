@@ -15,7 +15,7 @@ import (
 func TestReconciler_NeedsReconciliation(t *testing.T) {
 	c := NewCache()
 	r := NewCapabilityReconciler(c)
-	dev := config.Device{Name: "ac_test", IP: "192.168.3.10", Class: "home_ac"}
+	dev := config.Device{Name: "ac_test", IP: "192.0.2.10", Class: "home_ac"}
 
 	if !r.NeedsReconciliation(dev) {
 		t.Fatal("NeedsReconciliation should be true for fresh cache")
@@ -40,7 +40,7 @@ func TestReconciler_NeedsReconciliation(t *testing.T) {
 func TestReconciler_NeedsReconciliation_EmptyMapsSatisfy(t *testing.T) {
 	c := NewCache()
 	r := NewCapabilityReconciler(c)
-	dev := config.Device{Name: "sensor_test", IP: "192.168.3.20", Class: "temperature_sensor"}
+	dev := config.Device{Name: "sensor_test", IP: "192.0.2.20", Class: "temperature_sensor"}
 
 	// Empty maps (e.g. read-only device with no 0x9E or device with no 0x9D notifications)
 	c.SetWritableEPCs(dev, map[byte]struct{}{})
@@ -55,7 +55,7 @@ func TestReconciler_NeedsReconciliation_EmptyMapsSatisfy(t *testing.T) {
 func TestReconciler_CooldownAndSingleflight(t *testing.T) {
 	c := NewCache()
 	r := NewCapabilityReconciler(c)
-	dev := config.Device{Name: "ac_test", IP: "192.168.3.10", Class: "home_ac"}
+	dev := config.Device{Name: "ac_test", IP: "192.0.2.10", Class: "home_ac"}
 	key := deviceKey(dev)
 
 	// Simulate that an attempt occurred just now.
@@ -104,7 +104,7 @@ func TestReconciler_SingleflightConcurrency(t *testing.T) {
 func TestReconciler_SetClientAndNilSafety(t *testing.T) {
 	c := NewCache()
 	r := NewCapabilityReconciler(c)
-	dev := config.Device{Name: "ac_test", IP: "192.168.3.10", Class: "home_ac"}
+	dev := config.Device{Name: "ac_test", IP: "192.0.2.10", Class: "home_ac"}
 
 	// When client is nil, ReconcileDevice and RefreshDevice must not panic
 	r.ReconcileDevice(context.TODO(), dev, [3]byte{1, 2, 3})
@@ -151,7 +151,7 @@ func TestReconciler_SingleflightSharedFlag(t *testing.T) {
 }
 
 func TestReconciler_ReconcilePropertyMap(t *testing.T) {
-	dev := config.Device{Name: "ac_test", IP: "192.168.3.10", Class: "home_ac"}
+	dev := config.Device{Name: "ac_test", IP: "192.0.2.10", Class: "home_ac"}
 
 	t.Run("already present skips fetch and returns false", func(t *testing.T) {
 		c := NewCache()

@@ -3,7 +3,7 @@ package echonet
 import "fmt"
 
 // manufacturerNames maps ECHONET manufacturer codes to human-readable names.
-// Source: echonet_specs/manufacturer_codes.csv (ECHONET Consortium, 2026-03-03).
+// Source: echonet_specs/manufacturer_codes.csv (ECHONET Consortium, 2026-03-18).
 var manufacturerNames = map[uint32]string{
 	0x000001: "Hitachi",
 	0x000005: "Sharp",

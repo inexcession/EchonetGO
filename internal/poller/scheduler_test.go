@@ -13,7 +13,7 @@ import (
 func TestScheduler_RunDeviceInfoRefresher_DoesNotExecuteOnStart(t *testing.T) {
 	c := NewCache()
 	s := NewScheduler(c)
-	dev := config.Device{Name: "epcube_battery", IP: "192.168.3.249", Class: "storage_battery"}
+	dev := config.Device{Name: "epcube_battery", IP: "192.0.2.249", Class: "storage_battery"}
 	eoj := [3]byte{0x02, 0x7D, 0x01}
 	devices := []deviceWithEOJ{{dev: dev, eoj: eoj}}
 
@@ -75,7 +75,7 @@ func TestScheduler_CalculateInitialDelay_Staggering(t *testing.T) {
 func TestScheduler_UpfrontDeviceInfo_SatisfiesReconciler(t *testing.T) {
 	c := NewCache()
 	r := NewCapabilityReconciler(c)
-	dev := config.Device{Name: "epcube_battery", IP: "192.168.3.249", Class: "storage_battery"}
+	dev := config.Device{Name: "epcube_battery", IP: "192.0.2.249", Class: "storage_battery"}
 
 	// Fresh cache needs reconciliation.
 	if !r.NeedsReconciliation(dev) {

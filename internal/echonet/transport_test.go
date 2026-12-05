@@ -103,7 +103,7 @@ func TestInFlightCounter(t *testing.T) {
 
 func TestExpiredWaiters(t *testing.T) {
 	tr := NewTransport(false)
-	key := "192.168.3.249:0042"
+	key := "192.0.2.249:0042"
 
 	// Pop non-existent key
 	if _, ok := tr.checkAndPopExpiredWaiter(key); ok {

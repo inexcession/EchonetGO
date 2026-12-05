@@ -80,7 +80,7 @@ func TestShouldSkipPoll_ForcePolling(t *testing.T) {
 
 func TestUpdateFromINF_MergesAndCallsCallback(t *testing.T) {
 	c := NewCache()
-	dev := config.Device{Name: "ecocute", IP: "192.168.3.248", Class: "ecocute"}
+	dev := config.Device{Name: "ecocute", IP: "192.0.2.248", Class: "ecocute"}
 	c.SetDeviceSpecs(dev, []specs.MetricSpec{
 		{EPC: 0xC3, Name: "hot_water_supply_status", Size: 1, Scale: 1, Type: "gauge"},
 		{EPC: 0x80, Name: "operation_status", Size: 1, Scale: 1, Type: "gauge"},
@@ -120,7 +120,7 @@ func TestUpdateFromINF_MergesAndCallsCallback(t *testing.T) {
 
 func TestIngestNotification_E2E(t *testing.T) {
 	c := NewCache()
-	dev := config.Device{Name: "ecocute", IP: "192.168.3.248", Class: "ecocute"}
+	dev := config.Device{Name: "ecocute", IP: "192.0.2.248", Class: "ecocute"}
 	c.SetDeviceEOJ(dev, [3]byte{0x02, 0x6B, 0x01})
 	c.SetNotificationEPCs(dev, map[byte]struct{}{0xC3: {}})
 	c.SetDeviceSpecs(dev, []specs.MetricSpec{
@@ -138,7 +138,7 @@ func TestIngestNotification_E2E(t *testing.T) {
 		{EPC: 0xC3, PDC: 1, EDT: []byte{0x41}},
 	}
 	devices := []config.Device{dev}
-	c.IngestNotification("192.168.3.248", [3]byte{0x02, 0x6B, 0x01}, props, devices)
+	c.IngestNotification("192.0.2.248", [3]byte{0x02, 0x6B, 0x01}, props, devices)
 
 	if !called {
 		t.Fatal("IngestNotification did not trigger update callback")
