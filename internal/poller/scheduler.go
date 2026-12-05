@@ -79,46 +79,10 @@ func (s *Scheduler) Start(ctx context.Context, cfg *config.Config, deviceSpecs m
 			defer wg.Done()
 			defer pollerLog.RecoverPanic("device init for " + ip)
 
-			type discoveredDevice struct {
-				dev           config.Device
-				activeEOJ     [3]byte
-				activeMetrics []specs.MetricSpec
-				activeSpec    *specs.DeviceSpec
-			}
-			var discovered []discoveredDevice
-			var pairs []deviceWithEOJ
-
-			// Phase 1: Sequential discovery for all devices on this host IP
-			for _, dev := range devices {
-				if ctx.Err() != nil {
-					return
-				}
-				spec := deviceSpecs[dev.Class]
-				if spec == nil {
-					continue
-				}
-				discCtx := echonet.ContextWithCaller(ctx, dev.Name+":discovery")
-				activeEOJ, activeMetrics, activeSpec := s.discoverDeviceState(discCtx, client, probeClient, dev, spec, deviceSpecs, &hostEOJCache, cfg.NotificationsEnabled)
-				if len(activeMetrics) == 0 {
-					continue
-				}
-				pairs = append(pairs, deviceWithEOJ{dev: dev, eoj: activeEOJ})
-				discovered = append(discovered, discoveredDevice{
-					dev:           dev,
-					activeEOJ:     activeEOJ,
-					activeMetrics: activeMetrics,
-					activeSpec:    activeSpec,
-				})
-			}
-
-			// Phase 2: Launch periodic scrapers only after all devices on this host completed discovery
-			if ctx.Err() != nil {
+			pairs, ok := s.initAndScheduleHost(ctx, client, probeClient, devices, deviceSpecs, &hostEOJCache, cfg.NotificationsEnabled)
+			if !ok {
 				return
 			}
-			for devIdx, d := range discovered {
-				s.scheduleDeviceScrapers(ctx, client, d.dev, d.activeEOJ, d.activeMetrics, d.activeSpec, devIdx)
-			}
-
 			hostDevicePairsMu.Lock()
 			hostDevicePairs[ip] = pairs
 			hostDevicePairsMu.Unlock()
@@ -132,6 +96,49 @@ func (s *Scheduler) Start(ctx context.Context, cfg *config.Config, deviceSpecs m
 	for _, pairs := range hostDevicePairs {
 		go s.runDeviceInfoRefresher(ctx, pairs)
 	}
+}
+
+func (s *Scheduler) initAndScheduleHost(ctx context.Context, client, probeClient *echonet.Client, devices []config.Device, deviceSpecs map[string]*specs.DeviceSpec, hostEOJCache *sync.Map, notificationsEnabled bool) ([]deviceWithEOJ, bool) {
+	type discoveredDevice struct {
+		dev           config.Device
+		activeEOJ     [3]byte
+		activeMetrics []specs.MetricSpec
+		activeSpec    *specs.DeviceSpec
+	}
+	var discovered []discoveredDevice
+	var pairs []deviceWithEOJ
+
+	// Phase 1: Sequential discovery for all devices on this host IP
+	for _, dev := range devices {
+		if ctx.Err() != nil {
+			return nil, false
+		}
+		spec := deviceSpecs[dev.Class]
+		if spec == nil {
+			continue
+		}
+		discCtx := echonet.ContextWithCaller(ctx, dev.Name+":discovery")
+		activeEOJ, activeMetrics, activeSpec := s.discoverDeviceState(discCtx, client, probeClient, dev, spec, deviceSpecs, hostEOJCache, notificationsEnabled)
+		if len(activeMetrics) == 0 {
+			continue
+		}
+		pairs = append(pairs, deviceWithEOJ{dev: dev, eoj: activeEOJ})
+		discovered = append(discovered, discoveredDevice{
+			dev:           dev,
+			activeEOJ:     activeEOJ,
+			activeMetrics: activeMetrics,
+			activeSpec:    activeSpec,
+		})
+	}
+
+	// Phase 2: Launch periodic scrapers only after all devices on this host completed discovery
+	if ctx.Err() != nil {
+		return nil, false
+	}
+	for devIdx, d := range discovered {
+		s.scheduleDeviceScrapers(ctx, client, d.dev, d.activeEOJ, d.activeMetrics, d.activeSpec, devIdx)
+	}
+	return pairs, true
 }
 
 func (s *Scheduler) discoverDeviceState(ctx context.Context, client, probeClient *echonet.Client, dev config.Device, defaultSpec *specs.DeviceSpec, deviceSpecs map[string]*specs.DeviceSpec, hostEOJCache *sync.Map, notificationsEnabled bool) ([3]byte, []specs.MetricSpec, *specs.DeviceSpec) {
