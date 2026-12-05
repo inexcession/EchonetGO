@@ -1,6 +1,6 @@
 # https://developers.home-assistant.io/docs/add-ons/configuration
 name: "EchonetGO (Dev)"
-version: "0.9.52-dev.3"
+version: "0.9.52-dev.4"
 slug: echonetgo_dev
 image: "ghcr.io/inexcession/{arch}-echonetgo_dev"
 description: ECHONET Lite polling service in Go. Polls devices, publishes HA entities via MQTT, and serves Prometheus metrics.
