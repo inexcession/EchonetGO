@@ -29,6 +29,7 @@ type enumMeta struct {
 // detached poller. Collect emits const metrics from a cache snapshot and never
 // does network I/O.
 type Collector struct {
+	baseClasses    map[string]string
 	cfg            *config.Config
 	cache          *poller.Cache
 	extraLabelKeys []string
@@ -50,6 +51,7 @@ func NewCollector(cfg *config.Config, cache *poller.Cache, deviceSpecs map[strin
 	infoLabelNames := append(append([]string{}, allLabelNames...), "manufacturer", "product_code", "uid")
 
 	c := &Collector{
+		baseClasses:    make(map[string]string),
 		cfg:            cfg,
 		cache:          cache,
 		extraLabelKeys: extraLabelKeys,
@@ -106,6 +108,7 @@ func NewCollector(cfg *config.Config, cache *poller.Cache, deviceSpecs map[strin
 			continue
 		}
 		baseClass := baseClassForSpecKey(specKey, deviceSpecs)
+		c.baseClasses[specKey] = baseClass
 		subsystem := subsystemForClass(baseClass)
 		if c.metricDescs[baseClass] == nil {
 			c.metricDescs[baseClass] = make(map[string]*prometheus.Desc)
@@ -205,13 +208,14 @@ func (c *Collector) collectDevice(ch chan<- prometheus.Metric, dev config.Device
 	}
 
 	enumSpecKey := dev.Class
-	if info.ManufacturerCode != "" {
+	baseClass := c.baseClasses[dev.Class]
+	if dev.Class == baseClass && info.ManufacturerCode != "" {
 		vendorKey := dev.Class + "_" + info.ManufacturerCode
 		if _, ok := c.enumMetricDescs[vendorKey]; ok {
 			enumSpecKey = vendorKey
 		}
 	}
-	c.collectDeviceMetrics(ch, dev.Class, enumSpecKey, labels, metrics)
+	c.collectDeviceMetrics(ch, baseClass, enumSpecKey, labels, metrics)
 }
 
 func (c *Collector) collectDeviceMetrics(ch chan<- prometheus.Metric, class, enumSpecKey string, labels []string, metrics map[string]echonet.MetricValue) {

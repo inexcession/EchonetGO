@@ -258,7 +258,7 @@ func validateDevice(i int, d Device, seenNames map[string]struct{}) error {
 		return fmt.Errorf("device[%d]: name is required", i)
 	}
 	if !isValidHADeviceName(d.Name) {
-		return fmt.Errorf("device %q: name must contain only [a-zA-Z0-9_-]", d.Name)
+		return fmt.Errorf("device %q: name must contain an ASCII letter or digit and only [a-zA-Z0-9_-]", d.Name)
 	}
 	if _, dup := seenNames[d.Name]; dup {
 		return fmt.Errorf("device %q: duplicate device name", d.Name)
@@ -266,7 +266,7 @@ func validateDevice(i int, d Device, seenNames map[string]struct{}) error {
 	if d.IP == "" {
 		return fmt.Errorf("device %q: ip is required", d.Name)
 	}
-	if net.ParseIP(d.IP) == nil {
+	if net.ParseIP(d.IP).To4() == nil {
 		return fmt.Errorf("device %q: invalid ip %q", d.Name, d.IP)
 	}
 	if d.Class == "" {
@@ -287,15 +287,16 @@ func validateDevice(i int, d Device, seenNames map[string]struct{}) error {
 }
 
 func isValidHADeviceName(name string) bool {
-	if name == "" {
-		return false
-	}
+	hasAlnum := false
 	for _, r := range name {
 		if !isSafeIdentifierChar(r) {
 			return false
 		}
+		if r != '_' && r != '-' {
+			hasAlnum = true
+		}
 	}
-	return true
+	return hasAlnum
 }
 
 func isSafeIdentifierChar(r rune) bool {

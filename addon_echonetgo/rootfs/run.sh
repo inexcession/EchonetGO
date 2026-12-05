@@ -1,4 +1,4 @@
-#!/usr/bin/with-contenv sh
+#!/command/with-contenv sh
 # EchonetGO add-on entrypoint. Reads add-on UI options from /data/options.json.
 set -e
 

@@ -18,13 +18,15 @@ FROM ${BUILD_FROM}
 ARG BUILD_VERSION=dev
 ARG BUILD_ARCH=amd64
 COPY --from=builder /echonetgo /usr/bin/echonetgo
-COPY addon_echonetgo/rootfs /
+COPY --chmod=0755 addon_echonetgo/rootfs/run.sh /run.sh
 # Default specs shipped with the addon (can be overridden by /config/specs)
 COPY --from=builder /src/etc/specs /usr/share/echonetgo/specs
-RUN chmod a+x /run.sh
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-  CMD sh -c 'port=$(jq -r ".listen_addr // \":9191\"" /data/options.json 2>/dev/null | sed "s/.*://"); curl -fsS "http://127.0.0.1:${port:-9191}/health" >/dev/null'
+  CMD addr=$(jq -r '.listen_addr // empty' /data/options.json) && \
+      addr=${addr:-:9191} && host=${addr%:*} && port=${addr##*:} && \
+      case "$host" in ""|0.0.0.0|"[::]") host=127.0.0.1 ;; esac && \
+      curl --noproxy '*' -gfsS "http://${host}:${port}/health" >/dev/null
 
 LABEL \
   org.opencontainers.image.title="EchonetGO" \

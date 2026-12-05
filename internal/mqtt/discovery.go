@@ -3,6 +3,7 @@ package mqtt
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"sort"
 	"strings"
@@ -108,16 +109,6 @@ func (p *Publisher) ensureDiscovery(dev config.Device, info echonet.DeviceInfo, 
 		return
 	}
 
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	if p.published == nil {
-		p.published = make(map[string]string)
-	}
-	if p.publishedWritable == nil {
-		p.publishedWritable = make(map[string]map[string]struct{})
-	}
-
 	key := dev.Name
 	writableCount := -1
 	if writable != nil {
@@ -127,19 +118,35 @@ func (p *Publisher) ensureDiscovery(dev config.Device, info echonet.DeviceInfo, 
 	availTopic := fmt.Sprintf("%s/%s/availability", p.topicPrefix, dev.Name)
 	device := p.buildHADevice(dev, info)
 
-	if prev, ok := p.published[key]; ok && prev == infoKey {
-		p.ensureWritableDiscovery(dev, device, availTopic, metricSpecs, writable, climateSpec, lightSpec, metrics)
+	p.mu.Lock()
+	gen := p.connectGen
+	incremental := p.published[key] == infoKey
+	publishedSet := make(map[string]struct{})
+	if incremental {
+		maps.Copy(publishedSet, p.publishedWritable[key])
+	}
+	p.mu.Unlock()
+	if !p.client.IsConnected() {
 		return
 	}
-
+	if incremental {
+		if writable != nil {
+			n, _ := p.publishWritableDiscoveryResult(dev, device, availTopic, metricSpecs, writable, climateSpec, lightSpec, metrics, publishedSet)
+			if n > 0 {
+				p.commitDiscovery(gen, key, infoKey, publishedSet)
+			}
+		}
+		return
+	}
 	p.wipeDeviceDiscovery(dev, metricSpecs)
-	publishedSet := make(map[string]struct{})
-	p.publishedWritable[key] = publishedSet
 
 	stateTopic := fmt.Sprintf("%s/%s/state", p.topicPrefix, dev.Name)
 	allOK := true
 
 	for _, ms := range metricSpecs {
+		if !p.client.IsConnected() {
+			return
+		}
 		objectID := dev.Name + "_" + ms.Name
 		configTopic := fmt.Sprintf("%s/sensor/%s/config", p.discoveryPrefix, objectID)
 
@@ -165,6 +172,9 @@ func (p *Publisher) ensureDiscovery(dev config.Device, info echonet.DeviceInfo, 
 			allOK = false
 		}
 	}
+	if !p.client.IsConnected() {
+		return
+	}
 	if climateSpec != nil && !p.publishClimateDiscovery(dev, device, availTopic, climateSpec, metricSpecs) {
 		allOK = false
 	}
@@ -175,7 +185,7 @@ func (p *Publisher) ensureDiscovery(dev config.Device, info echonet.DeviceInfo, 
 		mqttLog.Warnf("discovery for %s had publish failures; will retry on next update", dev.Name)
 		return
 	}
-	p.published[key] = infoKey
+	p.commitDiscovery(gen, key, infoKey, publishedSet)
 	mqttLog.Infof("published discovery for %s (%d sensors, mfg=%q [%s] model=%q)", dev.Name, len(metricSpecs), info.Manufacturer, info.ManufacturerCode, info.ProductCode)
 }
 
@@ -194,18 +204,20 @@ func (p *Publisher) buildHADevice(dev config.Device, info echonet.DeviceInfo) ha
 	return device
 }
 
-func (p *Publisher) ensureWritableDiscovery(dev config.Device, device haDevice, availTopic string, metricSpecs []specs.MetricSpec, writable map[byte]struct{}, climateSpec *specs.ClimateSpec, lightSpec *specs.LightSpec, metrics map[string]echonet.MetricValue) {
-	if writable == nil {
+func (p *Publisher) commitDiscovery(gen uint64, key, infoKey string, publishedSet map[string]struct{}) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.connectGen != gen {
 		return
 	}
-	publishedSet := p.publishedWritable[dev.Name]
-	if publishedSet == nil {
-		publishedSet = make(map[string]struct{})
-		p.publishedWritable[dev.Name] = publishedSet
+	if p.published == nil {
+		p.published = make(map[string]string)
 	}
-	if n := p.publishWritableDiscovery(dev, device, availTopic, metricSpecs, writable, climateSpec, lightSpec, metrics, publishedSet); n > 0 {
-		mqttLog.Infof("published %d additional writable discovery entities for %s", n, dev.Name)
+	if p.publishedWritable == nil {
+		p.publishedWritable = make(map[string]map[string]struct{})
 	}
+	p.published[key] = infoKey
+	p.publishedWritable[key] = publishedSet
 }
 
 // buildSensorPayload builds the HA auto-discovery payload for a single metric sensor.
@@ -307,15 +319,13 @@ func (p *Publisher) publishClimateDiscovery(dev config.Device, device haDevice, 
 	return true
 }
 
-func (p *Publisher) publishWritableDiscovery(dev config.Device, device haDevice, availTopic string, metricSpecs []specs.MetricSpec, writable map[byte]struct{}, climateSpec *specs.ClimateSpec, lightSpec *specs.LightSpec, metrics map[string]echonet.MetricValue, alreadyPublished map[string]struct{}) int {
-	publishedCount, _ := p.publishWritableDiscoveryResult(dev, device, availTopic, metricSpecs, writable, climateSpec, lightSpec, metrics, alreadyPublished)
-	return publishedCount
-}
-
 func (p *Publisher) publishWritableDiscoveryResult(dev config.Device, device haDevice, availTopic string, metricSpecs []specs.MetricSpec, writable map[byte]struct{}, climateSpec *specs.ClimateSpec, lightSpec *specs.LightSpec, metrics map[string]echonet.MetricValue, alreadyPublished map[string]struct{}) (int, int) {
 	publishedCount := 0
 	failedCount := 0
 	for _, ms := range metricSpecs {
+		if !p.client.IsConnected() {
+			return publishedCount, failedCount + 1
+		}
 		if alreadyPublished != nil {
 			if _, ok := alreadyPublished[ms.Name]; ok {
 				continue
@@ -480,6 +490,10 @@ func (p *Publisher) publishBridgeDevice() {
 		return
 	}
 
+	if err := token.Error(); err != nil {
+		mqttLog.Warnf("publish bridge discovery: %v", err)
+		return
+	}
 	p.client.Publish(availTopic, qos, true, "online")
 	stateData, _ := json.Marshal(map[string]string{"status": "online"})
 	p.client.Publish(stateTopic, qos, true, stateData)

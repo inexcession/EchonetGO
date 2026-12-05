@@ -15,34 +15,37 @@ profile echonetgo flags=(attach_disconnected,mediate_deleted) {
   /run/{s6,s6-rc*,service}/** rix,
   /package/** rix,
   /command/** rix,
-  /etc/s6-overlay/** r,
-  /etc/services.d/** rwix,
-  /etc/cont-init.d/** rwix,
-  /etc/cont-finish.d/** rwix,
-  /var/run/s6/** rwk,
+  /etc/s6-overlay/{,**} rix,
+  /sbin/** rix,
+  /usr/sbin/** rix,
+  /etc/services.d/{,**} rwix,
+  /etc/cont-init.d/{,**} rwix,
+  /etc/cont-finish.d/{,**} rwix,
   /run/{,**} rwk,
   /dev/tty rw,
 
   # Bashio & temp
   /usr/lib/bashio/** rix,
-  /tmp/** rwk,
+  /tmp/{,**} rwk,
 
   # Add-on data
-  /data/** rw,
+  /data/{,**} rw,
 
   # EchonetGO binary
   /usr/bin/echonetgo rix,
 
   # Config (read-only)
-  /config/** r,
+  /config/{,**} r,
 
   # Device specs & TLS certs
-  /usr/share/echonetgo/** r,
-  /etc/ssl/certs/** r,
+  /usr/share/echonetgo/{,**} r,
+  /etc/ssl/{,**} r,
   /etc/ca-certificates/** r,
 
   # Runtime proc/sys reads (Go runtime & net.Interfaces)
   /proc/@{pid}/** r,
+  /proc/stat r,
+  /sys/fs/cgroup/** r,
   /proc/net/** r,
   /proc/sys/net/core/somaxconn r,
   /sys/kernel/mm/transparent_hugepage/hpage_pmd_size r,

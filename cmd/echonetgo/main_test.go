@@ -11,8 +11,8 @@ import (
 func TestSetupEchonetTransport_AggregatesSharedIPNames(t *testing.T) {
 	cfg := &config.Config{
 		Devices: []config.Device{
-			{Name: "breaker_box", IP: "192.168.0.248"},
-			{Name: "ac_house", IP: "192.168.0.249"},
+			{Name: "breaker_box", IP: "192.0.2.248"},
+			{Name: "ac_house", IP: "192.0.2.247"},
 			{Name: "epcube_battery", IP: "192.0.2.249"},
 			{Name: "epcube_solar", IP: "192.0.2.249"},
 		},
@@ -26,8 +26,8 @@ func TestSetupEchonetTransport_AggregatesSharedIPNames(t *testing.T) {
 		ip   string
 		want string
 	}{
-		{"192.168.0.248", "breaker_box (192.168.0.248)"},
-		{"192.168.0.249", "ac_house (192.168.0.249)"},
+		{"192.0.2.248", "breaker_box (192.0.2.248)"},
+		{"192.0.2.247", "ac_house (192.0.2.247)"},
 		{"192.0.2.249", "epcube_battery/epcube_solar (192.0.2.249)"},
 		{"10.0.0.1", "10.0.0.1"},
 	}

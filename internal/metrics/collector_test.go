@@ -225,70 +225,74 @@ func TestSanitizeEnumLabel(t *testing.T) {
 }
 
 func TestCollectorEmitsVendorOverrideMetricsAndPedanticRegistry(t *testing.T) {
-	cfg := &config.Config{
-		Devices: []config.Device{
-			{Name: "ac_mitsubishi", IP: "192.0.2.10", Class: "home_ac"},
-		},
-	}
-	deviceSpecs := map[string]*specs.DeviceSpec{
-		"home_ac": {
-			Metrics: []specs.MetricSpec{
-				{
-					EPC: 0xA0, Name: "air_flow_rate", Help: "Air flow rate.", Type: "gauge",
-					Enum: map[int]string{0x41: "auto", 0x31: "level_1"},
+	for _, class := range []string{"home_ac", "home_ac_000006"} {
+		t.Run(class, func(t *testing.T) {
+			cfg := &config.Config{
+				Devices: []config.Device{
+					{Name: "ac_mitsubishi", IP: "192.0.2.10", Class: class},
 				},
-			},
-		},
-		"home_ac_000006": {
-			Metrics: []specs.MetricSpec{
-				{
-					EPC: 0xA0, Name: "air_flow_rate", Help: "Air flow rate (vendor).", Type: "gauge",
-					Enum: map[int]string{0x41: "auto", 0x32: "lowest"},
+			}
+			deviceSpecs := map[string]*specs.DeviceSpec{
+				"home_ac": {
+					Metrics: []specs.MetricSpec{
+						{
+							EPC: 0xA0, Name: "air_flow_rate", Help: "Air flow rate.", Type: "gauge",
+							Enum: map[int]string{0x41: "auto", 0x31: "level_1"},
+						},
+					},
 				},
-				{
-					EPC: 0xD0, Name: "thermostat_state", Help: "Vendor-only thermostat state.", Type: "gauge",
+				"home_ac_000006": {
+					Metrics: []specs.MetricSpec{
+						{
+							EPC: 0xA0, Name: "air_flow_rate", Help: "Air flow rate (vendor).", Type: "gauge",
+							Enum: map[int]string{0x41: "auto", 0x32: "lowest"},
+						},
+						{
+							EPC: 0xD0, Name: "thermostat_state", Help: "Vendor-only thermostat state.", Type: "gauge",
+						},
+					},
 				},
-			},
-		},
-	}
+			}
 
-	cache := poller.NewCache()
-	dev := cfg.Devices[0]
-	cache.UpdateInfo(dev, echonet.DeviceInfo{
-		Manufacturer:     "Mitsubishi Electric",
-		ManufacturerCode: "000006",
-		ProductCode:      "MAC-900IF",
-		UID:              "uid-mac",
-	})
-	cache.Update(dev, "1m", 0, true, 0.2, map[string]echonet.MetricValue{
-		"air_flow_rate":    {Value: 0x32, Type: "gauge"},
-		"thermostat_state": {Value: 1, Type: "gauge"},
-	}, "")
+			cache := poller.NewCache()
+			dev := cfg.Devices[0]
+			cache.UpdateInfo(dev, echonet.DeviceInfo{
+				Manufacturer:     "Mitsubishi Electric",
+				ManufacturerCode: "000006",
+				ProductCode:      "MAC-900IF",
+				UID:              "uid-mac",
+			})
+			cache.Update(dev, "1m", 0, true, 0.2, map[string]echonet.MetricValue{
+				"air_flow_rate":    {Value: 0x32, Type: "gauge"},
+				"thermostat_state": {Value: 1, Type: "gauge"},
+			}, "")
 
-	collector := NewCollector(cfg, cache, deviceSpecs)
-	registry := prometheus.NewPedanticRegistry()
-	registry.MustRegister(collector)
+			collector := NewCollector(cfg, cache, deviceSpecs)
+			registry := prometheus.NewPedanticRegistry()
+			registry.MustRegister(collector)
 
-	mfs, err := registry.Gather()
-	if err != nil {
-		t.Fatalf("pedantic gather failed: %v", err)
-	}
+			mfs, err := registry.Gather()
+			if err != nil {
+				t.Fatalf("pedantic gather failed: %v", err)
+			}
 
-	names := make(map[string]bool)
-	for _, mf := range mfs {
-		names[mf.GetName()] = true
-	}
-	if !names["echonet_ac_thermostat_state"] {
-		t.Fatalf("missing vendor-only metric echonet_ac_thermostat_state in %v", names)
-	}
+			names := make(map[string]bool)
+			for _, mf := range mfs {
+				names[mf.GetName()] = true
+			}
+			if !names["echonet_ac_thermostat_state"] {
+				t.Fatalf("missing vendor-only metric echonet_ac_thermostat_state in %v", names)
+			}
 
-	expected := `
+			expected := `
 		# HELP echonet_ac_air_flow_rate_info Air flow rate (1 if active, else 0)
 		# TYPE echonet_ac_air_flow_rate_info gauge
 		echonet_ac_air_flow_rate_info{class="home_ac",device="ac_mitsubishi",ip="192.0.2.10",state="auto"} 0
 		echonet_ac_air_flow_rate_info{class="home_ac",device="ac_mitsubishi",ip="192.0.2.10",state="lowest"} 1
 	`
-	if err := testutil.CollectAndCompare(collector, strings.NewReader(expected), "echonet_ac_air_flow_rate_info"); err != nil {
-		t.Errorf("vendor enum metric mismatch: %v", err)
+			if err := testutil.CollectAndCompare(collector, strings.NewReader(strings.ReplaceAll(expected, `class="home_ac"`, `class="`+class+`"`)), "echonet_ac_air_flow_rate_info"); err != nil {
+				t.Errorf("vendor enum metric mismatch: %v", err)
+			}
+		})
 	}
 }

@@ -230,3 +230,11 @@ func TestResolveMulticastInterface(t *testing.T) {
 		}
 	})
 }
+
+func TestResolveInvalidMulticastAddress(t *testing.T) {
+	for _, addr := range []string{"::1", "255.255.255.255"} {
+		if _, _, err := resolveMulticastInterface(addr); err == nil {
+			t.Errorf("accepted %s", addr)
+		}
+	}
+}

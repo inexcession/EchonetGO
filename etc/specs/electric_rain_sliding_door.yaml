@@ -101,16 +101,17 @@ metrics:
       0x42: operation_time_setting_value_open
       0x43: operation_time_setting_value_close
       0x44: local_setting_position
-      0x45: user_setting_1
-      0x46: user_setting_2
-      0x47: user_setting_3
-      0x48: user_setting_4
-      0x49: user_setting_5
-      0x4a: user_setting_6
-      0x4b: user_setting_7
-      0x4c: user_setting_8
-      0x4d: user_setting_9
-      0x4e: user_setting_10
+      0x45: slit_degree_of_opening
+      0x46: user_setting_1
+      0x47: user_setting_2
+      0x48: user_setting_3
+      0x49: user_setting_4
+      0x4a: user_setting_5
+      0x4b: user_setting_6
+      0x4c: user_setting_7
+      0x4d: user_setting_8
+      0x4e: user_setting_9
+      0x4f: user_setting_10
   - epc: 0xea
     name: open_closed_status
     help: "Open/closed status"
@@ -134,6 +135,7 @@ metrics:
       0x41: low
       0x42: medium
       0x43: high
+      0x44: none
   - epc: 0xef
     name: one_time_closing_speed_setting
     help: "One-time closing speed setting"
@@ -144,3 +146,4 @@ metrics:
       0x41: low
       0x42: medium
       0x43: high
+      0x44: none

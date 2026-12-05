@@ -485,42 +485,13 @@ func (s *Scheduler) runScraper(ctx context.Context, client *echonet.Client, dev 
 }
 
 func (s *Scheduler) scrapeOnce(ctx context.Context, client *echonet.Client, dev config.Device, eoj [3]byte, metrics []specs.MetricSpec, groupID string, interval time.Duration) {
-	freshness := interval * 2
-	seen := make(map[byte]struct{}, len(metrics))
-	skippedEPCs := make(map[byte]struct{})
-	epcs := make([]byte, 0, len(metrics))
-	var skipped []byte
-	for _, m := range metrics {
-		if _, dup := seen[m.EPC]; !dup {
-			if s.cache.ShouldSkipPoll(dev, m.EPC, freshness) {
-				skipped = append(skipped, m.EPC)
-				skippedEPCs[m.EPC] = struct{}{}
-				seen[m.EPC] = struct{}{}
-				continue
-			}
-			epcs = append(epcs, m.EPC)
-			seen[m.EPC] = struct{}{}
-		}
-		if m.MultiplierEPC != 0 {
-			if _, dup := seen[m.MultiplierEPC]; !dup {
-				epcs = append(epcs, m.MultiplierEPC)
-				seen[m.MultiplierEPC] = struct{}{}
-			}
-		}
-	}
+	epcs, polledMetrics, skipped := s.pollRequest(dev, metrics, interval*2)
 	if len(skipped) > 0 {
 		pollerLog.Debugf("device %s (%s) group %s: skipping %d EPCs recently pushed via INF: %s",
 			dev.Name, dev.IP, groupID, len(skipped), echonet.FormatEPCList(skipped))
 	}
 	if len(epcs) == 0 {
 		return
-	}
-	// Build the subset of metric specs that were actually requested (not skipped).
-	polledMetrics := make([]specs.MetricSpec, 0, len(metrics))
-	for _, m := range metrics {
-		if _, wasSkipped := skippedEPCs[m.EPC]; !wasSkipped {
-			polledMetrics = append(polledMetrics, m)
-		}
 	}
 	start := time.Now()
 	props, err := client.GetProps(ctx, dev.IP, eoj, epcs)
@@ -549,4 +520,32 @@ func missingMetricNames(metrics []specs.MetricSpec, out map[string]echonet.Metri
 		}
 	}
 	return missing
+}
+
+func (s *Scheduler) pollRequest(dev config.Device, metrics []specs.MetricSpec, freshness time.Duration) (epcs []byte, polled []specs.MetricSpec, skipped []byte) {
+	requested := make(map[byte]bool)
+	skip := make(map[byte]bool)
+	request := func(epc byte) {
+		if !requested[epc] {
+			epcs = append(epcs, epc)
+			requested[epc] = true
+		}
+	}
+	for _, m := range metrics {
+		if _, seen := skip[m.EPC]; !seen {
+			skip[m.EPC] = s.cache.ShouldSkipPoll(dev, m.EPC, freshness)
+			if skip[m.EPC] {
+				skipped = append(skipped, m.EPC)
+			}
+		}
+		if skip[m.EPC] {
+			continue
+		}
+		polled = append(polled, m)
+		request(m.EPC)
+		if m.MultiplierEPC != 0 {
+			request(m.MultiplierEPC)
+		}
+	}
+	return epcs, polled, skipped
 }

@@ -155,12 +155,14 @@ func resolveMulticastInterface(raw string) (*net.Interface, string, error) {
 		return nil, "", fmt.Errorf("empty interface entry")
 	}
 	if ip := net.ParseIP(entry); ip != nil {
-		iface := findInterfaceByIP(ip)
-		ifName := entry
-		if iface != nil {
-			ifName = iface.Name + " (" + entry + ")"
+		if ip.To4() == nil {
+			return nil, "", fmt.Errorf("expected an IPv4 interface address: %s", entry)
 		}
-		return iface, ifName, nil
+		iface := findInterfaceByIP(ip)
+		if iface == nil {
+			return nil, "", fmt.Errorf("no interface with address %s", entry)
+		}
+		return iface, iface.Name + " (" + entry + ")", nil
 	}
 	iface, err := net.InterfaceByName(entry)
 	if err != nil {

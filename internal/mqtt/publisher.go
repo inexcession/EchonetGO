@@ -35,6 +35,7 @@ type Publisher struct {
 	swVersion       string
 	broker          string
 
+	connectGen        uint64
 	mu                sync.Mutex
 	published         map[string]string              // tracks device name -> "manufacturer|model|w:N" published
 	publishedWritable map[string]map[string]struct{} // tracks device name -> writable metric names published
@@ -151,20 +152,23 @@ func (p *Publisher) handleConnect(c pahomqtt.Client) {
 func (p *Publisher) resetDiscovery() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.connectGen++
 	p.published = make(map[string]string)
 	p.publishedWritable = make(map[string]map[string]struct{})
 }
 
 func (p *Publisher) requeueLastStates() {
 	p.pubMu.Lock()
-	states := make([]poller.DeviceState, 0, len(p.lastStates))
-	for _, st := range p.lastStates {
-		states = append(states, st)
+	if p.pending == nil {
+		p.pending = make(map[string]poller.DeviceState)
+	}
+	for name, st := range p.lastStates {
+		if _, queued := p.pending[name]; !queued {
+			p.pending[name] = st
+		}
 	}
 	p.pubMu.Unlock()
-	for _, st := range states {
-		p.EnqueueDeviceState(st)
-	}
+	p.signalWorker()
 }
 
 // RegisterOnConnect registers a callback to be run whenever the client connects or reconnects.
@@ -214,6 +218,10 @@ func (p *Publisher) EnqueueDeviceState(st poller.DeviceState) {
 	p.pending[st.Device.Name] = st // coalesce: latest state wins
 	p.lastStates[st.Device.Name] = st
 	p.pubMu.Unlock()
+	p.signalWorker()
+}
+
+func (p *Publisher) signalWorker() {
 	select {
 	case p.wake <- struct{}{}:
 	default: // worker already signaled

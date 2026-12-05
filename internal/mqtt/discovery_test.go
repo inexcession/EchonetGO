@@ -74,7 +74,7 @@ func TestDiscovery_CacheKeyIncludesWritableCount(t *testing.T) {
 }
 
 func TestPublishWritableDiscovery(t *testing.T) {
-	fc := &fakeMQTTClient{}
+	fc := &fakeMQTTClient{connected: true}
 	p := &Publisher{
 		client:          fc,
 		topicPrefix:     "echonetgo",
@@ -157,7 +157,7 @@ func TestPublishWritableDiscovery(t *testing.T) {
 		"read_only_num":                 {Value: 1},
 	}
 
-	gotCount := p.publishWritableDiscovery(dev, device, availTopic, metricSpecs, writable, &specs.ClimateSpec{ModeEPC: 0xB0}, nil, metrics, nil)
+	gotCount, _ := p.publishWritableDiscoveryResult(dev, device, availTopic, metricSpecs, writable, &specs.ClimateSpec{ModeEPC: 0xB0}, nil, metrics, nil)
 	if gotCount != 4 {
 		t.Fatalf("publishWritableDiscovery returned %d, want 4", gotCount)
 	}
@@ -231,7 +231,7 @@ func TestPublishWritableDiscovery(t *testing.T) {
 }
 
 func TestEnsureDiscovery_IncrementalWritableMetricsAcrossScrapeIntervals(t *testing.T) {
-	fc := &fakeMQTTClient{}
+	fc := &fakeMQTTClient{connected: true}
 	p := &Publisher{
 		client:            fc,
 		topicPrefix:       "echonetgo",
@@ -328,7 +328,7 @@ func TestEnsureDiscovery_IncrementalWritableMetricsAcrossScrapeIntervals(t *test
 }
 
 func TestEnsureDiscovery_BrokerOutageDoesNotPoisonPublishedCache(t *testing.T) {
-	fc := &fakeMQTTClient{failNext: true}
+	fc := &fakeMQTTClient{connected: true, failNext: true}
 	p := &Publisher{
 		client:            fc,
 		topicPrefix:       "echonetgo",
@@ -370,7 +370,7 @@ func TestEnsureDiscovery_BrokerOutageDoesNotPoisonPublishedCache(t *testing.T) {
 }
 
 func TestEnsureDiscovery_ClimateAndLightHaveNullNameAndSortedOptions(t *testing.T) {
-	fc := &fakeMQTTClient{}
+	fc := &fakeMQTTClient{connected: true}
 	p := &Publisher{
 		client:            fc,
 		topicPrefix:       "echonetgo",
@@ -441,7 +441,7 @@ func TestEnsureDiscovery_ClimateAndLightHaveNullNameAndSortedOptions(t *testing.
 }
 
 func TestPublishBridgeDevice_OmitsExpireAfter(t *testing.T) {
-	fc := &fakeMQTTClient{}
+	fc := &fakeMQTTClient{connected: true}
 	p := &Publisher{
 		client:          fc,
 		topicPrefix:     "echonetgo",

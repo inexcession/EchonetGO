@@ -11,7 +11,7 @@ import (
 
 func TestShouldSkipPoll_NoNotifyEPCs(t *testing.T) {
 	c := NewCache()
-	dev := config.Device{Name: "test", IP: "192.168.0.1", Class: "home_ac"}
+	dev := config.Device{Name: "test", IP: "192.0.2.1", Class: "home_ac"}
 	// No STATMAP registered — should never skip.
 	if c.ShouldSkipPoll(dev, 0x80, 2*time.Minute) {
 		t.Fatal("ShouldSkipPoll should return false when no STATMAP is registered")
@@ -20,7 +20,7 @@ func TestShouldSkipPoll_NoNotifyEPCs(t *testing.T) {
 
 func TestShouldSkipPoll_NotInSTATMAP(t *testing.T) {
 	c := NewCache()
-	dev := config.Device{Name: "test", IP: "192.168.0.1", Class: "home_ac"}
+	dev := config.Device{Name: "test", IP: "192.0.2.1", Class: "home_ac"}
 	// Register STATMAP with only 0x80.
 	c.SetNotificationEPCs(dev, map[byte]struct{}{0x80: {}})
 	c.RecordPush(dev, []byte{0x80})
@@ -32,7 +32,7 @@ func TestShouldSkipPoll_NotInSTATMAP(t *testing.T) {
 
 func TestShouldSkipPoll_FreshPush(t *testing.T) {
 	c := NewCache()
-	dev := config.Device{Name: "test", IP: "192.168.0.1", Class: "home_ac"}
+	dev := config.Device{Name: "test", IP: "192.0.2.1", Class: "home_ac"}
 	c.SetNotificationEPCs(dev, map[byte]struct{}{0x80: {}})
 	c.RecordPush(dev, []byte{0x80})
 	// Just pushed — should skip within freshness window.
@@ -43,7 +43,7 @@ func TestShouldSkipPoll_FreshPush(t *testing.T) {
 
 func TestShouldSkipPoll_StalePush(t *testing.T) {
 	c := NewCache()
-	dev := config.Device{Name: "test", IP: "192.168.0.1", Class: "home_ac"}
+	dev := config.Device{Name: "test", IP: "192.0.2.1", Class: "home_ac"}
 	c.SetNotificationEPCs(dev, map[byte]struct{}{0x80: {}})
 	// Manually inject an old push time.
 	key := deviceKey(dev)
@@ -58,7 +58,7 @@ func TestShouldSkipPoll_StalePush(t *testing.T) {
 
 func TestShouldSkipPoll_NoPushRecorded(t *testing.T) {
 	c := NewCache()
-	dev := config.Device{Name: "test", IP: "192.168.0.1", Class: "home_ac"}
+	dev := config.Device{Name: "test", IP: "192.0.2.1", Class: "home_ac"}
 	c.SetNotificationEPCs(dev, map[byte]struct{}{0x80: {}})
 	// STATMAP registered but no push ever received — should not skip.
 	if c.ShouldSkipPoll(dev, 0x80, 2*time.Minute) {
@@ -68,7 +68,7 @@ func TestShouldSkipPoll_NoPushRecorded(t *testing.T) {
 
 func TestShouldSkipPoll_ForcePolling(t *testing.T) {
 	c := NewCache()
-	dev := config.Device{Name: "test", IP: "192.168.0.1", Class: "home_ac"}
+	dev := config.Device{Name: "test", IP: "192.0.2.1", Class: "home_ac"}
 	c.SetNotificationEPCs(dev, map[byte]struct{}{0x80: {}})
 	c.RecordPush(dev, []byte{0x80})
 	c.SetForcePolling(true)
@@ -154,33 +154,33 @@ func TestIngestNotification_E2E(t *testing.T) {
 
 func TestFindDeviceByIPAndEOJ(t *testing.T) {
 	c := NewCache()
-	dev1 := config.Device{Name: "ac_house", IP: "192.168.0.249", Class: "home_ac"}
-	dev2 := config.Device{Name: "breaker", IP: "192.168.0.249", Class: "power_distribution_board_metering"}
+	dev1 := config.Device{Name: "ac_house", IP: "192.0.2.249", Class: "home_ac"}
+	dev2 := config.Device{Name: "breaker", IP: "192.0.2.249", Class: "power_distribution_board_metering"}
 	c.SetDeviceEOJ(dev1, [3]byte{0x01, 0x30, 0x01})
 	c.SetDeviceEOJ(dev2, [3]byte{0x02, 0x87, 0x01})
 
 	devices := []config.Device{dev1, dev2}
 
 	// Match AC.
-	found, ok := c.FindDeviceByIPAndEOJ("192.168.0.249", [3]byte{0x01, 0x30, 0x01}, devices)
+	found, ok := c.FindDeviceByIPAndEOJ("192.0.2.249", [3]byte{0x01, 0x30, 0x01}, devices)
 	if !ok || found.Name != "ac_house" {
 		t.Fatalf("expected ac_house, got %v ok=%v", found.Name, ok)
 	}
 
 	// Match breaker.
-	found, ok = c.FindDeviceByIPAndEOJ("192.168.0.249", [3]byte{0x02, 0x87, 0x01}, devices)
+	found, ok = c.FindDeviceByIPAndEOJ("192.0.2.249", [3]byte{0x02, 0x87, 0x01}, devices)
 	if !ok || found.Name != "breaker" {
 		t.Fatalf("expected breaker, got %v ok=%v", found.Name, ok)
 	}
 
 	// No match — different IP.
-	_, ok = c.FindDeviceByIPAndEOJ("192.168.0.250", [3]byte{0x01, 0x30, 0x01}, devices)
+	_, ok = c.FindDeviceByIPAndEOJ("192.0.2.250", [3]byte{0x01, 0x30, 0x01}, devices)
 	if ok {
 		t.Fatal("expected no match for wrong IP")
 	}
 
 	// No match — different EOJ class.
-	_, ok = c.FindDeviceByIPAndEOJ("192.168.0.249", [3]byte{0x02, 0x6B, 0x01}, devices)
+	_, ok = c.FindDeviceByIPAndEOJ("192.0.2.249", [3]byte{0x02, 0x6B, 0x01}, devices)
 	if ok {
 		t.Fatal("expected no match for unregistered EOJ class")
 	}
@@ -188,7 +188,7 @@ func TestFindDeviceByIPAndEOJ(t *testing.T) {
 
 func TestRecordPush_MultipleEPCs(t *testing.T) {
 	c := NewCache()
-	dev := config.Device{Name: "ac", IP: "192.168.0.1", Class: "home_ac"}
+	dev := config.Device{Name: "ac", IP: "192.0.2.1", Class: "home_ac"}
 	c.SetNotificationEPCs(dev, map[byte]struct{}{0x80: {}, 0xB0: {}, 0xA0: {}})
 
 	c.RecordPush(dev, []byte{0x80, 0xB0})
@@ -271,4 +271,20 @@ func TestIngestNotification_MultiplierEPC(t *testing.T) {
 			t.Fatal("expected 0xC0 to be marked pushed after successful multiplier ingest")
 		}
 	})
+}
+
+func TestPollRequestIncludesFreshMultiplier(t *testing.T) {
+	s := Scheduler{cache: NewCache()}
+	dev := config.Device{Name: "meter"}
+	s.cache.SetNotificationEPCs(dev, map[byte]struct{}{0xC0: {}})
+	s.cache.RecordPush(dev, []byte{0xC0})
+	for _, metrics := range [][]specs.MetricSpec{
+		{{EPC: 0xC0}, {EPC: 0xE0, MultiplierEPC: 0xC0}},
+		{{EPC: 0xE0, MultiplierEPC: 0xC0}, {EPC: 0xC0}},
+	} {
+		epcs, polled, _ := s.pollRequest(dev, metrics, time.Minute)
+		if len(epcs) != 2 || epcs[0] != 0xE0 || epcs[1] != 0xC0 || len(polled) != 1 || polled[0].EPC != 0xE0 {
+			t.Fatalf("request %x, metrics %+v", epcs, polled)
+		}
+	}
 }

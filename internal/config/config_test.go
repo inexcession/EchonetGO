@@ -313,3 +313,12 @@ func TestConfig_ValidateRejectsInvalidInputs(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateUnusableDevice(t *testing.T) {
+	for _, dev := range []Device{{Name: sanitizeDeviceName("リビング"), IP: "192.0.2.1", Class: "home_ac"}, {Name: "ac", IP: "2001:db8::1", Class: "home_ac"}} {
+		cfg := Config{Devices: []Device{dev}}
+		if cfg.Validate() == nil {
+			t.Errorf("accepted %+v", dev)
+		}
+	}
+}

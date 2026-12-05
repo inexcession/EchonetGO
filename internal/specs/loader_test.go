@@ -142,8 +142,8 @@ func TestInferHAMetadata_KWh(t *testing.T) {
 		t.Fatalf("counter kwh: got %q, %q, %q; want energy, total_increasing, kWh", dc, sc, u)
 	}
 	dc, sc, u = inferHAMetadata("some_kwh", "gauge", false)
-	if dc != "energy" || sc != "measurement" || u != "kWh" {
-		t.Fatalf("gauge kwh: got %q, %q, %q; want energy, measurement, kWh", dc, sc, u)
+	if dc != "energy" || sc != "" || u != "kWh" {
+		t.Fatalf("gauge kwh: got %q, %q, %q; want energy, empty state class, kWh", dc, sc, u)
 	}
 }
 
@@ -153,8 +153,8 @@ func TestInferHAMetadata_Wh(t *testing.T) {
 		t.Fatalf("counter wh: got %q, %q, %q; want energy, total_increasing, Wh", dc, sc, u)
 	}
 	dc, sc, u = inferHAMetadata("remaining_capacity_wh", "gauge", false)
-	if dc != "energy" || sc != "measurement" || u != "Wh" {
-		t.Fatalf("gauge wh: got %q, %q, %q; want energy, measurement, Wh", dc, sc, u)
+	if dc != "energy" || sc != "" || u != "Wh" {
+		t.Fatalf("gauge wh: got %q, %q, %q; want energy, empty state class, Wh", dc, sc, u)
 	}
 }
 
@@ -802,8 +802,8 @@ metrics:
 		t.Fatalf("m0 HA = (%q, %q, %q), want (\"\", \"measurement\", \"ppm\")", m0.HADeviceClass, m0.HAStateClass, m0.HAUnit)
 	}
 	m1 := spec.Metrics[1]
-	if m1.HADeviceClass != "temperature" || m1.HAStateClass != "measurement" || m1.HAUnit != "K" {
-		t.Fatalf("m1 HA = (%q, %q, %q), want (\"temperature\", \"measurement\", \"K\")", m1.HADeviceClass, m1.HAStateClass, m1.HAUnit)
+	if m1.HADeviceClass != "temperature" || m1.HAStateClass != "" || m1.HAUnit != "K" {
+		t.Fatalf("m1 HA = (%q, %q, %q), want (\"temperature\", \"\", \"K\")", m1.HADeviceClass, m1.HAStateClass, m1.HAUnit)
 	}
 }
 

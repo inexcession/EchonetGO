@@ -137,7 +137,14 @@ func parseDeviceYAML(data []byte) (*DeviceSpec, error) {
 		}
 		spec.EOJ[i] = byte(v)
 	}
+	names := make(map[string]bool)
+	positions := make(map[[2]int]bool)
 	for _, m := range raw.Metrics {
+		pos := [2]int{m.EPC, m.Offset}
+		if names[m.Name] || positions[pos] {
+			return nil, fmt.Errorf("duplicate metric name or position: %s at EPC %#x offset %d", m.Name, m.EPC, m.Offset)
+		}
+		names[m.Name], positions[pos] = true, true
 		metricSpec, err := parseMetricSpec(m, devInterval, spec.EOJ)
 		if err != nil {
 			return nil, err
@@ -268,6 +275,9 @@ func parseMetricEnum(m metricYAML, scale float64) (map[int]string, map[string]in
 		if m.Size != 0 && !enumValueFits(rawValue, m.Size, m.Signed) {
 			return nil, nil, fmt.Errorf("metric %s: enum value %d doesn't fit size=%d signed=%t", m.Name, rawValue, m.Size, m.Signed)
 		}
+		if _, exists := reverseEnum[label]; exists {
+			return nil, nil, fmt.Errorf("metric %s: duplicate enum label %q", m.Name, label)
+		}
 		enum[rawValue] = label
 		reverseEnum[label] = rawValue
 	}
@@ -280,7 +290,10 @@ func validateMetricScale(name string, scale float64) error {
 	// the wrong precision, so reject it at load rather than silently mis-round.
 	// (Enum metrics already require scale=1 above, so this only governs
 	// non-enum numeric metrics.)
-	if scale > 0 && scale < 1 {
+	if scale < 0 || math.IsNaN(scale) || math.IsInf(scale, 0) {
+		return fmt.Errorf("metric %s: invalid scale %v", name, scale)
+	}
+	if scale < 1 {
 		digits := int(math.Ceil(-math.Log10(scale)))
 		if math.Abs(math.Pow(10, -float64(digits))-scale) > 1e-12 {
 			return fmt.Errorf("metric %s: scale %v must be a negative power of ten (e.g. 0.1, 0.01)", name, scale)
@@ -430,11 +443,14 @@ func parseLightYAML(raw *lightYAML) (*LightSpec, error) {
 // when ha_device_class is intentionally omitted).
 func resolveHAMetadata(name, metricType string, hasEnum bool, deviceClass, stateClass, unit string) (string, string, string) {
 	infDevice, infState, infUnit := inferHAMetadata(name, metricType, hasEnum)
+	if deviceClass == "" && unit == "" && stateClass == "" {
+		stateClass = infState
+	}
 	if deviceClass == "" {
 		deviceClass = infDevice
 	}
-	if stateClass == "" && deviceClass != "enum" {
-		stateClass = infState
+	if deviceClass == "energy" && stateClass == "measurement" {
+		stateClass = ""
 	}
 	if unit == "" && deviceClass != "enum" {
 		unit = infUnit
@@ -455,12 +471,12 @@ func inferHAMetadata(name, metricType string, hasEnum bool) (deviceClass, stateC
 		if metricType == "counter" {
 			return "energy", "total_increasing", "kWh"
 		}
-		return "energy", "measurement", "kWh"
+		return "energy", "", "kWh"
 	case strings.HasSuffix(name, "_wh"):
 		if metricType == "counter" {
 			return "energy", "total_increasing", "Wh"
 		}
-		return "energy", "measurement", "Wh"
+		return "energy", "", "Wh"
 	case strings.HasSuffix(name, "_celsius"):
 		return "temperature", "measurement", "°C"
 	case strings.HasSuffix(name, "_percent"):

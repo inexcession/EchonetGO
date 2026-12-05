@@ -122,9 +122,9 @@ metrics:
     type: gauge
     ha_device_class: enum
     enum:
-      0x01: system_interconnected_reverse_power_flow_acceptable
-      0x02: independent
-      0x03: system_interconnected_reverse_power_flow_not_acceptable
+      0x00: system_interconnected_reverse_power_flow_acceptable
+      0x01: independent
+      0x02: system_interconnected_reverse_power_flow_not_acceptable
   - epc: 0xe1
     name: measured_remaining_hot_water_amount
     help: "Measured remaining hot water amount (L)"

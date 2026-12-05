@@ -38,7 +38,7 @@ Thanks to the following projects for inspiration and references:
 ```bash
 cp etc/devices.example.yaml etc/devices.yaml
 # Edit etc/devices.yaml with your device IPs and classes
-MQTT_BROKER="tcp://192.0.2.10:1883" make build
+make build
 MQTT_BROKER="tcp://192.0.2.10:1883" ./bin/echonetgo
 ```
 
@@ -92,7 +92,7 @@ If your hardware exposes generic `level_X` values or additional EPCs:
 
 | Device | Manufacturer | Class | Notes |
 |--------|-------------|-------|-------|
-| EP Cube (battery + inverter) | Eternalplanet Energy (`0x000131`) | `storage_battery`, `home_solar` | Vendor-specific spec auto-detected. Does not report product code (`0x8C`). |
+| EP Cube (battery + inverter) | Eternalplanet Energy (`0x000131`) | `storage_battery`, `home_solar` | Uses standard storage battery and home solar specs. Does not report product code (`0x8C`). |
 | MAC-900IF AC adapter | Mitsubishi Electric (`0x000006`) | `home_ac` | Vendor-specific spec `home_ac_000006.yaml`. Non-standard `cumulative_operating_time` format. |
 | Ecocute wireless adapter | Daikin Industries (`0x000008`) | `electric_water_heater` | Does not report manufacturer/model EPCs; use config fallback fields. |
 | Smart Cosmo MKN7350S1 | Panasonic (`0x00000B`) | `power_dist_board`, `home_solar`, `water_flow_meter`, `gas_meter` | Multi-EOJ device on single IP. Power in deciwatts (`scale: 0.1`). |

@@ -666,3 +666,19 @@ func TestPublisher_HandleConnectResetsDiscoveryAndRequeuesLastStates(t *testing.
 		t.Fatal("expected last state to be re-enqueued on reconnect")
 	}
 }
+
+func TestReconnectRejectsStaleDiscoveryAndPreservesPendingState(t *testing.T) {
+	p := newTestPublisher()
+	gen := p.connectGen
+	p.resetDiscovery()
+	p.commitDiscovery(gen, "meter", "old", map[string]struct{}{"old": {}})
+	if len(p.published) != 0 || len(p.publishedWritable) != 0 {
+		t.Fatal("previous connection restored stale discovery")
+	}
+	p.EnqueueDeviceState(dstate("meter", 42))
+	p.lastStates["meter"] = dstate("meter", 1)
+	p.requeueLastStates()
+	if p.pending["meter"].Metrics["m"].Value != 42 || p.lastStates["meter"].Metrics["m"].Value != 1 {
+		t.Fatal("replay changed a pending or cached state")
+	}
+}
