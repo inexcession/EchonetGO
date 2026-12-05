@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"gopkg.in/yaml.v3"
@@ -95,9 +97,7 @@ func Load() (*Config, error) {
 }
 
 func applyEnvOverrides(cfg *Config) error {
-	if v := os.Getenv("ECHONET_LISTEN_ADDR"); v != "" {
-		cfg.ListenAddr = v
-	}
+	applyStringEnv(&cfg.ListenAddr, "ECHONET_LISTEN_ADDR")
 	if v := os.Getenv("ECHONET_SCRAPE_TIMEOUT_SEC"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n <= 0 {
@@ -105,82 +105,95 @@ func applyEnvOverrides(cfg *Config) error {
 		}
 		cfg.ScrapeTimeoutSec = n
 	}
-	if v := os.Getenv("ECHONET_STRICT_SOURCE_PORT_3610"); v != "" {
-		b, err := strconv.ParseBool(v)
-		if err != nil {
-			return fmt.Errorf("ECHONET_STRICT_SOURCE_PORT_3610: %w", err)
-		}
-		cfg.StrictSourcePort3610 = b
+
+	boolOverrides := []struct {
+		key string
+		dst *bool
+	}{
+		{"ECHONET_STRICT_SOURCE_PORT_3610", &cfg.StrictSourcePort3610},
+		{"ECHONET_METRICS_ENABLED", &cfg.MetricsEnabled},
+		{"ECHONET_NOTIFICATIONS_ENABLED", &cfg.NotificationsEnabled},
+		{"ECHONET_FORCE_POLLING", &cfg.ForcePolling},
 	}
-	if v := os.Getenv("ECHONET_METRICS_ENABLED"); v != "" {
-		b, err := strconv.ParseBool(v)
-		if err != nil {
-			return fmt.Errorf("ECHONET_METRICS_ENABLED: %w", err)
+	for _, b := range boolOverrides {
+		if err := applyBoolEnv(b.key, b.dst); err != nil {
+			return err
 		}
-		cfg.MetricsEnabled = b
 	}
-	if v := os.Getenv("ECHONET_NOTIFICATIONS_ENABLED"); v != "" {
-		b, err := strconv.ParseBool(v)
-		if err != nil {
-			return fmt.Errorf("ECHONET_NOTIFICATIONS_ENABLED: %w", err)
-		}
-		cfg.NotificationsEnabled = b
-	}
-	if v := os.Getenv("ECHONET_FORCE_POLLING"); v != "" {
-		b, err := strconv.ParseBool(v)
-		if err != nil {
-			return fmt.Errorf("ECHONET_FORCE_POLLING: %w", err)
-		}
-		cfg.ForcePolling = b
-	}
+
 	if v := os.Getenv("ECHONET_MULTICAST_INTERFACES"); v != "" {
-		cfg.MulticastInterfaces = strings.Split(v, ",")
+		var ifaces []string
+		for _, part := range strings.Split(v, ",") {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				ifaces = append(ifaces, trimmed)
+			}
+		}
+		cfg.MulticastInterfaces = ifaces
 	}
-	if v := os.Getenv("ECHONET_DEVICES_PATH"); v != "" {
-		cfg.DevicesPath = v
+	applyStringEnv(&cfg.DevicesPath, "ECHONET_DEVICES_PATH")
+	applyStringEnv(&cfg.SpecsDir, "ECHONET_SPECS_DIR")
+
+	return applyMQTTEnvOverrides(&cfg.MQTT)
+}
+
+func applyStringEnv(dst *string, keys ...string) {
+	for _, key := range keys {
+		if v := os.Getenv(key); v != "" {
+			*dst = v
+			return
+		}
 	}
-	if v := os.Getenv("ECHONET_SPECS_DIR"); v != "" {
-		cfg.SpecsDir = v
+}
+
+func applyBoolEnv(key string, dst *bool) error {
+	v := os.Getenv(key)
+	if v == "" {
+		return nil
 	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return fmt.Errorf("%s: %w", key, err)
+	}
+	*dst = b
+	return nil
+}
+
+func applyMQTTEnvOverrides(m *MQTTConfig) error {
+	if err := applyMQTTBrokerEnv(m); err != nil {
+		return err
+	}
+	applyStringEnv(&m.Username, "MQTT_USER", "MQTT_USERNAME")
+	applyStringEnv(&m.Password, "MQTT_PASS", "MQTT_PASSWORD")
+	applyStringEnv(&m.TopicPrefix, "MQTT_TOPIC_PREFIX")
+	applyStringEnv(&m.DiscoveryPrefix, "MQTT_DISCOVERY_PREFIX")
+	return nil
+}
+
+func applyMQTTBrokerEnv(m *MQTTConfig) error {
 	if v := os.Getenv("MQTT_BROKER"); v != "" {
-		cfg.MQTT.Broker = v
-	} else {
-		// Fallback to HA Supervisor injected variables
-		host := os.Getenv("MQTT_HOST")
-		if host == "" {
-			host = os.Getenv("MQTT_SERVER")
-		}
-		port := os.Getenv("MQTT_PORT")
-		if host != "" {
-			if port == "" {
-				port = "1883"
-			}
-			if !strings.HasPrefix(host, "tcp://") && !strings.HasPrefix(host, "ssl://") {
-				if p, err := strconv.Atoi(port); err != nil || p < 1 || p > 65535 {
-					return fmt.Errorf("MQTT_PORT: invalid port %q (want 1..65535)", port)
-				}
-				cfg.MQTT.Broker = fmt.Sprintf("tcp://%s:%s", host, port)
-			} else {
-				cfg.MQTT.Broker = host
-			}
-		}
+		m.Broker = v
+		return nil
 	}
-	if v := os.Getenv("MQTT_USER"); v != "" {
-		cfg.MQTT.Username = v
-	} else if v := os.Getenv("MQTT_USERNAME"); v != "" {
-		cfg.MQTT.Username = v
+	// Fallback to HA Supervisor injected variables
+	host := os.Getenv("MQTT_HOST")
+	if host == "" {
+		host = os.Getenv("MQTT_SERVER")
 	}
-	if v := os.Getenv("MQTT_PASS"); v != "" {
-		cfg.MQTT.Password = v
-	} else if v := os.Getenv("MQTT_PASSWORD"); v != "" {
-		cfg.MQTT.Password = v
+	if host == "" {
+		return nil
 	}
-	if v := os.Getenv("MQTT_TOPIC_PREFIX"); v != "" {
-		cfg.MQTT.TopicPrefix = v
+	if strings.HasPrefix(host, "tcp://") || strings.HasPrefix(host, "ssl://") {
+		m.Broker = host
+		return nil
 	}
-	if v := os.Getenv("MQTT_DISCOVERY_PREFIX"); v != "" {
-		cfg.MQTT.DiscoveryPrefix = v
+	port := os.Getenv("MQTT_PORT")
+	if port == "" {
+		port = "1883"
 	}
+	if p, err := strconv.Atoi(port); err != nil || p < 1 || p > 65535 {
+		return fmt.Errorf("MQTT_PORT: invalid port %q (want 1..65535)", port)
+	}
+	m.Broker = fmt.Sprintf("tcp://%s:%s", host, port)
 	return nil
 }
 
@@ -218,20 +231,109 @@ func (c *Config) Sanitize() {
 	}
 }
 
+var reservedLabelKeys = map[string]bool{
+	"device":       true,
+	"ip":           true,
+	"class":        true,
+	"state":        true,
+	"manufacturer": true,
+	"product_code": true,
+	"uid":          true,
+}
+
 // Validate checks the configuration for errors.
 func (c *Config) Validate() error {
+	seenNames := make(map[string]struct{}, len(c.Devices))
 	for i, d := range c.Devices {
-		if d.Name == "" {
-			return fmt.Errorf("device[%d]: name is required", i)
+		if err := validateDevice(i, d, seenNames); err != nil {
+			return err
 		}
-		if d.IP == "" {
-			return fmt.Errorf("device %q: ip is required", d.Name)
+		seenNames[d.Name] = struct{}{}
+	}
+	return nil
+}
+
+func validateDevice(i int, d Device, seenNames map[string]struct{}) error {
+	if d.Name == "" {
+		return fmt.Errorf("device[%d]: name is required", i)
+	}
+	if !isValidHADeviceName(d.Name) {
+		return fmt.Errorf("device %q: name must contain an ASCII letter or digit and only [a-zA-Z0-9_-]", d.Name)
+	}
+	if _, dup := seenNames[d.Name]; dup {
+		return fmt.Errorf("device %q: duplicate device name", d.Name)
+	}
+	if d.IP == "" {
+		return fmt.Errorf("device %q: ip is required", d.Name)
+	}
+	if net.ParseIP(d.IP).To4() == nil {
+		return fmt.Errorf("device %q: invalid ip %q", d.Name, d.IP)
+	}
+	if d.Class == "" {
+		return fmt.Errorf("device %q: class is required", d.Name)
+	}
+	if d.ScrapeInterval != "" {
+		dur, err := time.ParseDuration(d.ScrapeInterval)
+		if err != nil || dur <= 0 {
+			return fmt.Errorf("device %q: invalid scrape_interval %q (must be a positive duration)", d.Name, d.ScrapeInterval)
 		}
-		if d.Class == "" {
-			return fmt.Errorf("device %q: class is required", d.Name)
+	}
+	for k := range d.Labels {
+		if err := validateLabelKey(d.Name, k); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+func isValidHADeviceName(name string) bool {
+	hasAlnum := false
+	for _, r := range name {
+		if !isSafeIdentifierChar(r) {
+			return false
+		}
+		if r != '_' && r != '-' {
+			hasAlnum = true
+		}
+	}
+	return hasAlnum
+}
+
+func isSafeIdentifierChar(r rune) bool {
+	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-'
+}
+
+func validateLabelKey(devName, key string) error {
+	if key == "" {
+		return fmt.Errorf("device %q: label key must not be empty", devName)
+	}
+	if reservedLabelKeys[key] {
+		return fmt.Errorf("device %q: label key %q is reserved", devName, key)
+	}
+	if strings.HasPrefix(key, "__") {
+		return fmt.Errorf("device %q: label key %q must not start with \"__\"", devName, key)
+	}
+	if !isValidPrometheusLabelName(key) {
+		return fmt.Errorf("device %q: invalid Prometheus label key %q (must match ^[a-zA-Z_][a-zA-Z0-9_]*$)", devName, key)
+	}
+	return nil
+}
+
+func isValidPrometheusLabelName(s string) bool {
+	for i, r := range s {
+		isLetterOrUnderscore := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '_'
+		isDigit := r >= '0' && r <= '9'
+		if i == 0 {
+			if !isLetterOrUnderscore {
+				return false
+			}
+			continue
+		}
+		if !isLetterOrUnderscore && !isDigit {
+			return false
+		}
+	}
+	return s != ""
 }
 
 func loadDevicesFile(path string) ([]Device, error) {
@@ -255,22 +357,17 @@ func loadDevicesFile(path string) ([]Device, error) {
 	return out.Devices, nil
 }
 
-// sanitizeDeviceName strips characters that are unsafe in log output, MQTT
-// topics, or Prometheus labels. Keeps all printable Unicode (including CJK,
-// accented Latin, etc.) but removes:
-//   - C0/C1 control characters (U+0000–U+001F, U+007F–U+009F) — prevents
-//     log injection and ANSI escape sequences
-//   - MQTT topic separator '/' — would break topic structure
-//   - MQTT wildcards '+' and '#' — could cause unexpected subscriptions
+// sanitizeDeviceName strips control characters and replaces characters outside
+// Home Assistant MQTT object_id safe set [a-zA-Z0-9_-] with '_' so device names
+// are safe in logs, MQTT topics, HA entity IDs, and Prometheus labels.
 func sanitizeDeviceName(name string) string {
 	return strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			return -1
 		}
-		switch r {
-		case '/', '+', '#':
-			return '_'
+		if isSafeIdentifierChar(r) {
+			return r
 		}
-		return r
+		return '_'
 	}, name)
 }

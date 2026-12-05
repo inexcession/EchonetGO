@@ -3,6 +3,7 @@ package mqtt
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"sort"
 	"strings"
@@ -41,7 +42,7 @@ type haDiscoveryPayload struct {
 	UnitOfMeasurement         string   `json:"unit_of_measurement,omitempty"`
 	Options                   []string `json:"options,omitempty"`
 	AvailabilityTopic         string   `json:"availability_topic"`
-	ExpireAfter               int      `json:"expire_after"`
+	ExpireAfter               int      `json:"expire_after,omitempty"`
 	ForceUpdate               bool     `json:"force_update"`
 	SuggestedDisplayPrecision *int     `json:"suggested_display_precision,omitempty"`
 	Device                    haDevice `json:"device"`
@@ -49,7 +50,7 @@ type haDiscoveryPayload struct {
 
 // haClimateDiscoveryPayload is the JSON structure for HA MQTT climate auto-discovery.
 type haClimateDiscoveryPayload struct {
-	Name                    string   `json:"name"`
+	Name                    *string  `json:"name"`
 	UniqueID                string   `json:"unique_id"`
 	ModeCommandTopic        string   `json:"mode_command_topic"`
 	ModeStateTopic          string   `json:"mode_state_topic"`
@@ -72,7 +73,7 @@ type haClimateDiscoveryPayload struct {
 
 // haLightDiscoveryPayload is the JSON structure for HA MQTT light auto-discovery.
 type haLightDiscoveryPayload struct {
-	Name                   string   `json:"name"`
+	Name                   *string  `json:"name"`
 	UniqueID               string   `json:"unique_id"`
 	CommandTopic           string   `json:"command_topic"`
 	StateTopic             string   `json:"state_topic"`
@@ -108,19 +109,87 @@ func (p *Publisher) ensureDiscovery(dev config.Device, info echonet.DeviceInfo, 
 		return
 	}
 
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
 	key := dev.Name
 	writableCount := -1
 	if writable != nil {
 		writableCount = len(writable)
 	}
 	infoKey := fmt.Sprintf("%s|%s|w:%d", info.Manufacturer, info.ProductCode, writableCount)
-	if prev, ok := p.published[key]; ok && prev == infoKey {
+	availTopic := fmt.Sprintf("%s/%s/availability", p.topicPrefix, dev.Name)
+	device := p.buildHADevice(dev, info)
+
+	p.mu.Lock()
+	gen := p.connectGen
+	incremental := p.published[key] == infoKey
+	publishedSet := make(map[string]struct{})
+	if incremental {
+		maps.Copy(publishedSet, p.publishedWritable[key])
+	}
+	p.mu.Unlock()
+	if !p.client.IsConnected() {
 		return
 	}
+	if incremental {
+		if writable != nil {
+			n, _ := p.publishWritableDiscoveryResult(dev, device, availTopic, metricSpecs, writable, climateSpec, lightSpec, metrics, publishedSet)
+			if n > 0 {
+				p.commitDiscovery(gen, key, infoKey, publishedSet)
+			}
+		}
+		return
+	}
+	p.wipeDeviceDiscovery(dev, metricSpecs)
 
+	stateTopic := fmt.Sprintf("%s/%s/state", p.topicPrefix, dev.Name)
+	allOK := true
+
+	for _, ms := range metricSpecs {
+		if !p.client.IsConnected() {
+			return
+		}
+		objectID := dev.Name + "_" + ms.Name
+		configTopic := fmt.Sprintf("%s/sensor/%s/config", p.discoveryPrefix, objectID)
+
+		payload := buildSensorPayload(ms, objectID, stateTopic, availTopic, device)
+
+		data, err := json.Marshal(payload)
+		if err != nil {
+			mqttLog.Warnf("marshal discovery for %s/%s: %v", dev.Name, ms.Name, err)
+			allOK = false
+			continue
+		}
+		token := p.client.Publish(configTopic, qos, true, data)
+		if !token.WaitTimeout(publishTimeout) {
+			mqttLog.Warnf("publish discovery timeout for %s/%s", dev.Name, ms.Name)
+			allOK = false
+		} else if err := token.Error(); err != nil {
+			mqttLog.Warnf("publish discovery for %s/%s: %v", dev.Name, ms.Name, err)
+			allOK = false
+		}
+	}
+	if writable != nil {
+		if _, failed := p.publishWritableDiscoveryResult(dev, device, availTopic, metricSpecs, writable, climateSpec, lightSpec, metrics, publishedSet); failed > 0 {
+			allOK = false
+		}
+	}
+	if !p.client.IsConnected() {
+		return
+	}
+	if climateSpec != nil && !p.publishClimateDiscovery(dev, device, availTopic, climateSpec, metricSpecs) {
+		allOK = false
+	}
+	if lightSpec != nil && !p.publishLightDiscovery(dev, device, availTopic, lightSpec, metricSpecs) {
+		allOK = false
+	}
+	if !allOK {
+		mqttLog.Warnf("discovery for %s had publish failures; will retry on next update", dev.Name)
+		return
+	}
+	p.commitDiscovery(gen, key, infoKey, publishedSet)
+	mqttLog.Infof("published discovery for %s (%d sensors, mfg=%q [%s] model=%q)", dev.Name, len(metricSpecs), info.Manufacturer, info.ManufacturerCode, info.ProductCode)
+}
+
+func (p *Publisher) buildHADevice(dev config.Device, info echonet.DeviceInfo) haDevice {
 	device := haDevice{
 		Identifiers:  []string{"echonetgo_" + dev.Name},
 		Name:         friendlyName(dev.Name),
@@ -132,41 +201,23 @@ func (p *Publisher) ensureDiscovery(dev config.Device, info echonet.DeviceInfo, 
 	if info.UID != "" {
 		device.Identifiers = append(device.Identifiers, info.UID+"_"+dev.Name)
 	}
+	return device
+}
 
-	p.wipeDeviceDiscovery(dev, metricSpecs)
-
-	availTopic := fmt.Sprintf("%s/%s/availability", p.topicPrefix, dev.Name)
-	stateTopic := fmt.Sprintf("%s/%s/state", p.topicPrefix, dev.Name)
-
-	for _, ms := range metricSpecs {
-		objectID := dev.Name + "_" + ms.Name
-		configTopic := fmt.Sprintf("%s/sensor/%s/config", p.discoveryPrefix, objectID)
-
-		payload := buildSensorPayload(ms, objectID, stateTopic, availTopic, device)
-
-		data, err := json.Marshal(payload)
-		if err != nil {
-			mqttLog.Warnf("marshal discovery for %s/%s: %v", dev.Name, ms.Name, err)
-			continue
-		}
-		token := p.client.Publish(configTopic, qos, true, data)
-		if !token.WaitTimeout(publishTimeout) {
-			mqttLog.Warnf("publish discovery timeout for %s/%s", dev.Name, ms.Name)
-		} else if err := token.Error(); err != nil {
-			mqttLog.Warnf("publish discovery for %s/%s: %v", dev.Name, ms.Name, err)
-		}
+func (p *Publisher) commitDiscovery(gen uint64, key, infoKey string, publishedSet map[string]struct{}) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.connectGen != gen {
+		return
 	}
-	if writable != nil {
-		p.publishWritableDiscovery(dev, device, availTopic, metricSpecs, writable, climateSpec, lightSpec, metrics)
+	if p.published == nil {
+		p.published = make(map[string]string)
 	}
-	if climateSpec != nil {
-		p.publishClimateDiscovery(dev, device, availTopic, climateSpec, metricSpecs)
-	}
-	if lightSpec != nil {
-		p.publishLightDiscovery(dev, device, availTopic, lightSpec, metricSpecs)
+	if p.publishedWritable == nil {
+		p.publishedWritable = make(map[string]map[string]struct{})
 	}
 	p.published[key] = infoKey
-	mqttLog.Infof("published discovery for %s (%d sensors, mfg=%q [%s] model=%q)", dev.Name, len(metricSpecs), info.Manufacturer, info.ManufacturerCode, info.ProductCode)
+	p.publishedWritable[key] = publishedSet
 }
 
 // buildSensorPayload builds the HA auto-discovery payload for a single metric sensor.
@@ -200,6 +251,7 @@ func buildSensorPayload(ms specs.MetricSpec, objectID, stateTopic, availTopic st
 		for _, label := range ms.Enum {
 			options = append(options, label)
 		}
+		sort.Strings(options)
 		payload.Options = options
 		payload.ValueTemplate = fmt.Sprintf("{{ value_json.%s_str | default(value_json.%s | default(None)) }}", ms.Name, ms.Name)
 	}
@@ -213,7 +265,7 @@ func buildSensorPayload(ms specs.MetricSpec, objectID, stateTopic, availTopic st
 	return payload
 }
 
-func (p *Publisher) publishClimateDiscovery(dev config.Device, device haDevice, availTopic string, cl *specs.ClimateSpec, metricSpecs []specs.MetricSpec) {
+func (p *Publisher) publishClimateDiscovery(dev config.Device, device haDevice, availTopic string, cl *specs.ClimateSpec, metricSpecs []specs.MetricSpec) bool {
 	base := fmt.Sprintf("%s/%s/climate", p.topicPrefix, dev.Name)
 	modeState := base + "/mode/state"
 	modeCmd := base + "/mode/set"
@@ -223,7 +275,7 @@ func (p *Publisher) publishClimateDiscovery(dev config.Device, device haDevice, 
 	powerCmd := base + "/power/set"
 
 	payload := haClimateDiscoveryPayload{
-		Name:                    friendlyName(dev.Name),
+		Name:                    nil,
 		UniqueID:                "echonetgo_" + dev.Name + "_climate",
 		ModeCommandTopic:        modeCmd,
 		ModeStateTopic:          modeState,
@@ -251,33 +303,35 @@ func (p *Publisher) publishClimateDiscovery(dev config.Device, device haDevice, 
 	data, err := json.Marshal(payload)
 	if err != nil {
 		mqttLog.Warnf("marshal climate discovery for %s: %v", dev.Name, err)
-		return
+		return false
 	}
 	configTopic := fmt.Sprintf("%s/climate/%s_climate/config", p.discoveryPrefix, dev.Name)
 	token := p.client.Publish(configTopic, qos, true, data)
 	if !token.WaitTimeout(publishTimeout) {
 		mqttLog.Warnf("publish climate discovery timeout for %s", dev.Name)
-		return
+		return false
 	}
 	if err := token.Error(); err != nil {
 		mqttLog.Warnf("publish climate discovery for %s: %v", dev.Name, err)
-		return
+		return false
 	}
 	mqttLog.Infof("published climate discovery for %s", dev.Name)
+	return true
 }
 
-func (p *Publisher) publishWritableDiscovery(dev config.Device, device haDevice, availTopic string, metricSpecs []specs.MetricSpec, writable map[byte]struct{}, climateSpec *specs.ClimateSpec, lightSpec *specs.LightSpec, metrics map[string]echonet.MetricValue) {
+func (p *Publisher) publishWritableDiscoveryResult(dev config.Device, device haDevice, availTopic string, metricSpecs []specs.MetricSpec, writable map[byte]struct{}, climateSpec *specs.ClimateSpec, lightSpec *specs.LightSpec, metrics map[string]echonet.MetricValue, alreadyPublished map[string]struct{}) (int, int) {
+	publishedCount := 0
+	failedCount := 0
 	for _, ms := range metricSpecs {
-		if _, ok := metrics[ms.Name]; !ok {
-			continue
+		if !p.client.IsConnected() {
+			return publishedCount, failedCount + 1
 		}
-		if _, ok := writable[ms.EPC]; !ok {
-			continue
+		if alreadyPublished != nil {
+			if _, ok := alreadyPublished[ms.Name]; ok {
+				continue
+			}
 		}
-		if climateSpec.HandlesEPC(ms.EPC) {
-			continue
-		}
-		if lightSpec.HandlesEPC(ms.EPC) {
+		if !isWritableDiscoveryMetric(ms, metrics, writable, climateSpec, lightSpec) {
 			continue
 		}
 		entityType := specs.WritableEntityType(ms)
@@ -286,98 +340,105 @@ func (p *Publisher) publishWritableDiscovery(dev config.Device, device haDevice,
 		}
 		objectID := dev.Name + "_" + ms.Name
 		base := fmt.Sprintf("%s/%s/%s/%s", p.topicPrefix, dev.Name, entityType, ms.Name)
-		stateTopic := base + "/state"
-		commandTopic := base + "/set"
+		payload := baseWritablePayload(ms, objectID, base+"/set", base+"/state", availTopic, device)
+		var ok bool
 		switch entityType {
 		case "switch":
-			payload := map[string]any{
-				"name":               friendlyName(ms.Name),
-				"unique_id":          "echonetgo_" + objectID,
-				"command_topic":      commandTopic,
-				"state_topic":        stateTopic,
-				"availability_topic": availTopic,
-				"expire_after":       expireAfterFor(ms.ScrapeInterval),
-				"device":             device,
-			}
-			data, err := json.Marshal(payload)
-			if err != nil {
-				mqttLog.Warnf("marshal switch discovery for %s/%s: %v", dev.Name, ms.Name, err)
-				continue
-			}
-			token := p.client.Publish(fmt.Sprintf("%s/switch/%s/config", p.discoveryPrefix, objectID), qos, true, data)
-			if token.WaitTimeout(publishTimeout) && token.Error() == nil {
-				mqttLog.Debugf("published switch discovery for %s/%s", dev.Name, ms.Name)
-			}
+			ok = p.publishSwitchDiscovery(dev.Name, ms.Name, objectID, payload)
 		case "select":
-			options := selectOptionsOrdered(ms)
-			if options == nil {
-				options = make([]string, 0, len(ms.ReverseEnum))
-				for label := range ms.ReverseEnum {
-					options = append(options, label)
-				}
-				sort.Strings(options)
-			}
-			payload := map[string]any{
-				"name":               friendlyName(ms.Name),
-				"unique_id":          "echonetgo_" + objectID,
-				"command_topic":      commandTopic,
-				"state_topic":        stateTopic,
-				"options":            options,
-				"availability_topic": availTopic,
-				"expire_after":       expireAfterFor(ms.ScrapeInterval),
-				"device":             device,
-			}
-			data, err := json.Marshal(payload)
-			if err != nil {
-				mqttLog.Warnf("marshal select discovery for %s/%s: %v", dev.Name, ms.Name, err)
-				continue
-			}
-			token := p.client.Publish(fmt.Sprintf("%s/select/%s/config", p.discoveryPrefix, objectID), qos, true, data)
-			if token.WaitTimeout(publishTimeout) && token.Error() == nil {
-				mqttLog.Debugf("published select discovery for %s/%s", dev.Name, ms.Name)
-			}
+			ok = p.publishSelectDiscovery(dev.Name, ms, objectID, payload)
 		case "number":
-			minVal := 0.0
-			if ms.NumberMin != nil {
-				minVal = *ms.NumberMin
+			ok = p.publishNumberDiscovery(dev.Name, ms, objectID, payload)
+		}
+		if ok {
+			if alreadyPublished != nil {
+				alreadyPublished[ms.Name] = struct{}{}
 			}
-			maxVal := 255.0
-			if ms.Size == 2 {
-				maxVal = 65535
-			}
-			if ms.NumberMax != nil {
-				maxVal = *ms.NumberMax
-			}
-			step := 1.0
-			if ms.Scale != 0 && ms.Scale != 1 {
-				step = ms.Scale
-			}
-			payload := map[string]any{
-				"name":               friendlyName(ms.Name),
-				"unique_id":          "echonetgo_" + objectID,
-				"command_topic":      commandTopic,
-				"state_topic":        stateTopic,
-				"min":                minVal,
-				"max":                maxVal,
-				"step":               step,
-				"availability_topic": availTopic,
-				"expire_after":       expireAfterFor(ms.ScrapeInterval),
-				"device":             device,
-			}
-			if ms.HAUnit != "" {
-				payload["unit_of_measurement"] = ms.HAUnit
-			}
-			data, err := json.Marshal(payload)
-			if err != nil {
-				mqttLog.Warnf("marshal number discovery for %s/%s: %v", dev.Name, ms.Name, err)
-				continue
-			}
-			token := p.client.Publish(fmt.Sprintf("%s/number/%s/config", p.discoveryPrefix, objectID), qos, true, data)
-			if token.WaitTimeout(publishTimeout) && token.Error() == nil {
-				mqttLog.Debugf("published number discovery for %s/%s", dev.Name, ms.Name)
-			}
+			publishedCount++
+		} else {
+			failedCount++
 		}
 	}
+	return publishedCount, failedCount
+}
+
+func isWritableDiscoveryMetric(ms specs.MetricSpec, metrics map[string]echonet.MetricValue, writable map[byte]struct{}, climateSpec *specs.ClimateSpec, lightSpec *specs.LightSpec) bool {
+	if _, ok := metrics[ms.Name]; !ok {
+		return false
+	}
+	if _, ok := writable[ms.EPC]; !ok {
+		return false
+	}
+	return !climateSpec.HandlesEPC(ms.EPC) && !lightSpec.HandlesEPC(ms.EPC)
+}
+
+func baseWritablePayload(ms specs.MetricSpec, objectID, commandTopic, stateTopic, availTopic string, device haDevice) map[string]any {
+	return map[string]any{
+		"name":               friendlyName(ms.Name),
+		"unique_id":          "echonetgo_" + objectID,
+		"command_topic":      commandTopic,
+		"state_topic":        stateTopic,
+		"availability_topic": availTopic,
+		"expire_after":       expireAfterFor(ms.ScrapeInterval),
+		"device":             device,
+	}
+}
+
+func (p *Publisher) publishSwitchDiscovery(devName, metricName, objectID string, payload map[string]any) bool {
+	return p.publishWritableEntityDiscovery("switch", devName, metricName, objectID, payload)
+}
+
+func (p *Publisher) publishSelectDiscovery(devName string, ms specs.MetricSpec, objectID string, payload map[string]any) bool {
+	options := selectOptionsOrdered(ms)
+	if options == nil {
+		options = make([]string, 0, len(ms.ReverseEnum))
+		for label := range ms.ReverseEnum {
+			options = append(options, label)
+		}
+		sort.Strings(options)
+	}
+	payload["options"] = options
+	return p.publishWritableEntityDiscovery("select", devName, ms.Name, objectID, payload)
+}
+
+func (p *Publisher) publishNumberDiscovery(devName string, ms specs.MetricSpec, objectID string, payload map[string]any) bool {
+	minVal := 0.0
+	if ms.NumberMin != nil {
+		minVal = *ms.NumberMin
+	}
+	maxVal := 255.0
+	if ms.Size == 2 {
+		maxVal = 65535
+	}
+	if ms.NumberMax != nil {
+		maxVal = *ms.NumberMax
+	}
+	step := 1.0
+	if ms.Scale != 0 && ms.Scale != 1 {
+		step = ms.Scale
+	}
+	payload["min"] = minVal
+	payload["max"] = maxVal
+	payload["step"] = step
+	if ms.HAUnit != "" {
+		payload["unit_of_measurement"] = ms.HAUnit
+	}
+	return p.publishWritableEntityDiscovery("number", devName, ms.Name, objectID, payload)
+}
+
+func (p *Publisher) publishWritableEntityDiscovery(entityType, devName, metricName, objectID string, payload map[string]any) bool {
+	data, err := json.Marshal(payload)
+	if err != nil {
+		mqttLog.Warnf("marshal %s discovery for %s/%s: %v", entityType, devName, metricName, err)
+		return false
+	}
+	topic := fmt.Sprintf("%s/%s/%s/config", p.discoveryPrefix, entityType, objectID)
+	token := p.client.Publish(topic, qos, true, data)
+	if token.WaitTimeout(publishTimeout) && token.Error() == nil {
+		mqttLog.Debugf("published %s discovery for %s/%s", entityType, devName, metricName)
+		return true
+	}
+	return false
 }
 
 func (p *Publisher) wipeDeviceDiscovery(dev config.Device, metricSpecs []specs.MetricSpec) {
@@ -429,6 +490,10 @@ func (p *Publisher) publishBridgeDevice() {
 		return
 	}
 
+	if err := token.Error(); err != nil {
+		mqttLog.Warnf("publish bridge discovery: %v", err)
+		return
+	}
 	p.client.Publish(availTopic, qos, true, "online")
 	stateData, _ := json.Marshal(map[string]string{"status": "online"})
 	p.client.Publish(stateTopic, qos, true, stateData)
@@ -444,32 +509,34 @@ func friendlyName(name string) string {
 
 func intPtr(v int) *int { return &v }
 
+// orderedLabelsWithExtras returns labels matching preferredOrder first,
+// followed by any remaining keys sorted alphabetically for deterministic output.
+func orderedLabelsWithExtras(preferredOrder []string, labels map[string]int) []string {
+	inOrder := make(map[string]struct{}, len(preferredOrder))
+	out := make([]string, 0, len(labels))
+	for _, label := range preferredOrder {
+		inOrder[label] = struct{}{}
+		if _, ok := labels[label]; ok {
+			out = append(out, label)
+		}
+	}
+	var extras []string
+	for label := range labels {
+		if _, ok := inOrder[label]; !ok {
+			extras = append(extras, label)
+		}
+	}
+	sort.Strings(extras)
+	return append(out, extras...)
+}
+
 // selectOptionsOrdered returns options in a defined order for metrics that need it (e.g. 0xA4
 // on MAC-900IF: blade position ceiling→floor). Returns nil to use default alphabetical order.
 func selectOptionsOrdered(ms specs.MetricSpec) []string {
 	if ms.Name != "air_flow_direction_horizontal" {
 		return nil
 	}
-	order := []string{"uppermost", "upper_mid", "middle", "lower_mid", "lowermost"}
-	out := make([]string, 0, len(ms.ReverseEnum))
-	for _, label := range order {
-		if _, ok := ms.ReverseEnum[label]; ok {
-			out = append(out, label)
-		}
-	}
-	for label := range ms.ReverseEnum {
-		found := false
-		for _, o := range order {
-			if o == label {
-				found = true
-				break
-			}
-		}
-		if !found {
-			out = append(out, label)
-		}
-	}
-	return out
+	return orderedLabelsWithExtras([]string{"uppermost", "upper_mid", "middle", "lower_mid", "lowermost"}, ms.ReverseEnum)
 }
 
 func fanModesFromSpec(metricSpecs []specs.MetricSpec, cl *specs.ClimateSpec) []string {
@@ -488,50 +555,29 @@ func fanModesFromSpec(metricSpecs []specs.MetricSpec, cl *specs.ClimateSpec) []s
 			return nil
 		}
 		order := []string{"auto", "level_1", "level_2", "level_3", "level_4", "level_5", "level_6", "level_7", "level_8"}
-		out := make([]string, 0, len(m.ReverseEnum))
-		for _, label := range order {
-			if _, ok := m.ReverseEnum[label]; ok {
-				out = append(out, label)
-			}
-		}
-		for label := range m.ReverseEnum {
-			found := false
-			for _, o := range order {
-				if o == label {
-					found = true
-					break
-				}
-			}
-			if !found {
-				out = append(out, label)
-			}
-		}
-		return out
+		return orderedLabelsWithExtras(order, m.ReverseEnum)
 	}
 	return nil
 }
 
 func climateModesList(modes map[string]*int) []string {
 	order := []string{"off", "auto", "cool", "heat", "dry", "fan_only"}
+	inOrder := make(map[string]struct{}, len(order))
 	out := make([]string, 0, len(modes))
 	for _, m := range order {
+		inOrder[m] = struct{}{}
 		if _, ok := modes[m]; ok {
 			out = append(out, m)
 		}
 	}
+	var extras []string
 	for m := range modes {
-		found := false
-		for _, o := range order {
-			if o == m {
-				found = true
-				break
-			}
-		}
-		if !found {
-			out = append(out, m)
+		if _, ok := inOrder[m]; !ok {
+			extras = append(extras, m)
 		}
 	}
-	return out
+	sort.Strings(extras)
+	return append(out, extras...)
 }
 
 // slowestMetricInterval returns the largest ScrapeInterval among the metrics
@@ -552,13 +598,13 @@ func slowestMetricInterval(metricSpecs []specs.MetricSpec, epcs ...byte) time.Du
 	return slowest
 }
 
-func (p *Publisher) publishLightDiscovery(dev config.Device, device haDevice, availTopic string, lt *specs.LightSpec, metricSpecs []specs.MetricSpec) {
+func (p *Publisher) publishLightDiscovery(dev config.Device, device haDevice, availTopic string, lt *specs.LightSpec, metricSpecs []specs.MetricSpec) bool {
 	base := fmt.Sprintf("%s/%s/light", p.topicPrefix, dev.Name)
 	powerCmd := base + "/power/set"
 	powerState := base + "/power/state"
 
 	payload := haLightDiscoveryPayload{
-		Name:              friendlyName(dev.Name),
+		Name:              nil,
 		UniqueID:          "echonetgo_" + dev.Name + "_light",
 		CommandTopic:      powerCmd,
 		StateTopic:        powerState,
@@ -592,17 +638,18 @@ func (p *Publisher) publishLightDiscovery(dev config.Device, device haDevice, av
 	data, err := json.Marshal(payload)
 	if err != nil {
 		mqttLog.Warnf("marshal light discovery for %s: %v", dev.Name, err)
-		return
+		return false
 	}
 	configTopic := fmt.Sprintf("%s/light/%s_light/config", p.discoveryPrefix, dev.Name)
 	token := p.client.Publish(configTopic, qos, true, data)
 	if !token.WaitTimeout(publishTimeout) {
 		mqttLog.Warnf("publish light discovery timeout for %s", dev.Name)
-		return
+		return false
 	}
 	if err := token.Error(); err != nil {
 		mqttLog.Warnf("publish light discovery for %s: %v", dev.Name, err)
-		return
+		return false
 	}
 	mqttLog.Infof("published light discovery for %s", dev.Name)
+	return true
 }

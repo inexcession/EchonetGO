@@ -43,7 +43,6 @@ metrics:
     scale: 1
     type: gauge
     ha_device_class: energy
-    ha_state_class: measurement
     ha_unit: "Wh"
   - epc: 0xca
     name: remaining_capacity
@@ -52,7 +51,6 @@ metrics:
     scale: 1
     type: gauge
     ha_device_class: energy
-    ha_state_class: measurement
     ha_unit: "Wh"
   - epc: 0xcc
     name: charging_interface_type
@@ -156,7 +154,6 @@ metrics:
     scale: 1
     type: gauge
     ha_device_class: energy
-    ha_state_class: measurement
     ha_unit: "Wh"
   - epc: 0xe4
     name: battery_state_of_charge

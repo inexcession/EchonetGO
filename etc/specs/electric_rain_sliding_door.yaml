@@ -13,24 +13,6 @@ metrics:
     enum:
       0x30: on
       0x31: off
-  - epc: 0xc2
-    name: epc_c2
-    help: "EPC 0xC2"
-    size: 1
-    scale: 1
-    type: gauge
-    enum:
-      0x41: yes
-      0x42: no
-  - epc: 0xc3
-    name: epc_c3
-    help: "EPC 0xC3"
-    size: 1
-    scale: 1
-    type: gauge
-    enum:
-      0x41: yes
-      0x42: no
   - epc: 0xd0
     name: opening_speed_setting
     help: "Opening speed setting"
@@ -57,15 +39,6 @@ metrics:
     size: 1
     scale: 1
     type: gauge
-  - epc: 0xd4
-    name: epc_d4
-    help: "EPC 0xD4"
-    size: 1
-    scale: 1
-    type: gauge
-    enum:
-      0x41: on
-      0x42: off
   - epc: 0xe0
     name: open_close_operation_setting
     help: "Open/close operation setting"
@@ -90,8 +63,8 @@ metrics:
     scale: 1
     type: gauge
   - epc: 0xe3
-    name: opening_closing
-    help: "Opening/closing"
+    name: opening_closing_speed_setting
+    help: "Opening/closing speed setting"
     size: 1
     scale: 1
     type: gauge
@@ -128,16 +101,17 @@ metrics:
       0x42: operation_time_setting_value_open
       0x43: operation_time_setting_value_close
       0x44: local_setting_position
-      0x45: user_setting_1
-      0x46: user_setting_2
-      0x47: user_setting_3
-      0x48: user_setting_4
-      0x49: user_setting_5
-      0x4a: user_setting_6
-      0x4b: user_setting_7
-      0x4c: user_setting_8
-      0x4d: user_setting_9
-      0x4e: user_setting_10
+      0x45: slit_degree_of_opening
+      0x46: user_setting_1
+      0x47: user_setting_2
+      0x48: user_setting_3
+      0x49: user_setting_4
+      0x4a: user_setting_5
+      0x4b: user_setting_6
+      0x4c: user_setting_7
+      0x4d: user_setting_8
+      0x4e: user_setting_9
+      0x4f: user_setting_10
   - epc: 0xea
     name: open_closed_status
     help: "Open/closed status"
@@ -161,6 +135,7 @@ metrics:
       0x41: low
       0x42: medium
       0x43: high
+      0x44: none
   - epc: 0xef
     name: one_time_closing_speed_setting
     help: "One-time closing speed setting"
@@ -171,3 +146,4 @@ metrics:
       0x41: low
       0x42: medium
       0x43: high
+      0x44: none

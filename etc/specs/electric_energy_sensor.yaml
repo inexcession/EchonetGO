@@ -45,20 +45,16 @@ metrics:
     ha_unit: "W"
   - epc: 0xe3
     name: large_capacity_sensor_instantaneous_electric_energy
-    help: "Large-capacity sensor instantaneous electric energy (kW)"
+    help: "Large-capacity sensor instantaneous electric energy (0.1 kW)"
     size: 2
-    scale: 1
+    scale: 0.1
     signed: true
     type: gauge
     ha_device_class: power
     ha_state_class: measurement
     ha_unit: "kW"
-  - epc: 0xe4
-    name: cumulative_amounts_of_electric_energy_measurement_log
-    help: "Cumulative amounts of electric energy measurement log (composite, 48x4B)"
-    size: 0
-    scale: 1
-    type: gauge
+  # EPC 0xE4 (cumulative_amounts_of_electric_energy_measurement_log, 48x4B array) is omitted
+  # because it is a 192-byte composite log unparseable as a scalar metric.
   - epc: 0xe5
     name: effective_voltage_value
     help: "Effective voltage value (V)"

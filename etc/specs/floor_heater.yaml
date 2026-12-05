@@ -32,7 +32,7 @@ metrics:
     signed: true
     type: gauge
     ha_device_class: energy
-    ha_state_class: measurement
+    ha_state_class: total_increasing
     ha_unit: "Wh"
   - epc: 0x90
     name: on_timer_reservation_setting
@@ -120,7 +120,7 @@ metrics:
     help: "Rated power consumption"
     size: 2
     scale: 1
-    signed: true
+    signed: false
     type: gauge
     ha_device_class: power
     ha_state_class: measurement

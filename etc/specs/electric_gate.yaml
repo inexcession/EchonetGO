@@ -14,8 +14,8 @@ metrics:
       0x30: on
       0x31: off
   - epc: 0xc2
-    name: epc_c2
-    help: "EPC 0xC2"
+    name: wind_detection_status
+    help: "Wind detection status"
     size: 1
     scale: 1
     type: gauge
@@ -23,8 +23,8 @@ metrics:
       0x41: yes
       0x42: no
   - epc: 0xc3
-    name: epc_c3
-    help: "EPC 0xC3"
+    name: sunlight_detection_status
+    help: "Sunlight detection status"
     size: 1
     scale: 1
     type: gauge
@@ -58,8 +58,8 @@ metrics:
     scale: 1
     type: gauge
   - epc: 0xd4
-    name: epc_d4
-    help: "EPC 0xD4"
+    name: automatic_operation_setting
+    help: "Automatic operation setting"
     size: 1
     scale: 1
     type: gauge
@@ -84,8 +84,8 @@ metrics:
     scale: 1
     type: gauge
   - epc: 0xe2
-    name: epc_e2
-    help: "EPC 0xE2"
+    name: blind_angle_setting
+    help: "Blind angle setting"
     size: 1
     scale: 1
     type: gauge
@@ -161,6 +161,7 @@ metrics:
       0x41: low
       0x42: medium
       0x43: high
+      0x44: none
   - epc: 0xef
     name: one_time_closing_speed_setting
     help: "One-time closing speed setting"
@@ -171,3 +172,4 @@ metrics:
       0x41: low
       0x42: medium
       0x43: high
+      0x44: none

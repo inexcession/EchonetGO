@@ -1,6 +1,7 @@
-# Auto-generated from pychonet class MicromotionSensor.
-eoj: [0x00, 0x1e, 0x01]
-description: "Differential pressure sensor"
+# Micromotion sensor - ECHONET Object 0x002601
+# Verified against ECHONET Lite Appendix (class 0x0026; 0x002C is Snow sensor).
+eoj: [0x00, 0x26, 0x01]
+description: "Micromotion sensor"
 default_scrape_interval: 1m
 
 metrics:
@@ -14,8 +15,8 @@ metrics:
       0x30: on
       0x31: off
   - epc: 0xb0
-    name: epc_b0
-    help: "EPC 0xB0"
+    name: detection_threshold_level
+    help: "Detection threshold level"
     size: 1
     scale: 1
     type: gauge
@@ -29,8 +30,8 @@ metrics:
       0x37: level_7
       0x38: level_8
   - epc: 0xb1
-    name: epc_b1
-    help: "EPC 0xB1"
+    name: micromotion_detection_status
+    help: "Micromotion detection status"
     size: 1
     scale: 1
     type: gauge
@@ -38,20 +39,23 @@ metrics:
       0x41: detected
       0x42: not_detected
   - epc: 0xb2
-    name: epc_b2
-    help: "EPC 0xB2"
-    size: 1
+    name: micromotion_detection_counter
+    help: "Micromotion detection counter"
+    size: 2
     scale: 1
     type: gauge
+    invalid: 0xffff
   - epc: 0xbc
-    name: epc_bc
-    help: "EPC 0xBC"
-    size: 1
+    name: sampling_count
+    help: "Sampling count setting"
+    size: 2
     scale: 1
     type: gauge
   - epc: 0xbd
-    name: epc_bd
-    help: "EPC 0xBD"
-    size: 1
+    name: sampling_time
+    help: "Sampling time setting value (ms)"
+    size: 2
     scale: 1
     type: gauge
+    ha_state_class: measurement
+    ha_unit: "ms"

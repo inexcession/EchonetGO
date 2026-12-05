@@ -1,6 +1,7 @@
-# Auto-generated from pychonet class CigaretteSensor.
-eoj: [0x00, 0x05, 0x01]
-description: "Earthquake sensor"
+# Cigarette smoke sensor - ECHONET Object 0x001A01
+# Verified against ECHONET Lite Appendix (class 0x001A).
+eoj: [0x00, 0x1a, 0x01]
+description: "Cigarette smoke sensor"
 default_scrape_interval: 1m
 
 metrics:
@@ -29,11 +30,11 @@ metrics:
       0x37: level_7
       0x38: level_8
   - epc: 0xb1
-    name: earthquake_occurrence_status
-    help: "Earthquake occurrence status"
+    name: smoke_cigarette_detection_status
+    help: "Smoke (cigarette) detection status"
     size: 1
     scale: 1
     type: gauge
     enum:
-      0x41: smoke_cigarette_detection_status_found
-      0x42: smoke_cigarette_detection_status_not_found
+      0x41: found
+      0x42: not_found

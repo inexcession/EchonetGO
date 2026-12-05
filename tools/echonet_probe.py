@@ -377,7 +377,7 @@ def resolve_source_ports(args: argparse.Namespace) -> list[int]:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Unified local ECHONET probe")
-    parser.add_argument("target_ip", help="Target device IP, e.g. 192.168.3.86")
+    parser.add_argument("target_ip", help="Target device IP, e.g. 192.0.2.10")
     parser.add_argument("--timeout", type=float, default=3.0, help="Timeout in seconds (default: 3)")
     parser.add_argument(
         "--mode",

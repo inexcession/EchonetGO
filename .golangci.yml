@@ -1,0 +1,87 @@
+version: "2"
+run:
+  tests: true
+linters:
+  enable:
+    - misspell
+    - revive
+    - unconvert
+    # Cognitive complexity & ballooning
+    - gocognit
+    - funlen
+    # Dead code & unused
+    - unused
+    - unparam
+    - wastedassign
+    # Duplication
+    - dupl
+    # Anti-patterns, bugs & modern Go
+    - gocritic
+    - nilerr
+    - errcheck
+    - copyloopvar
+    - errorlint
+    - gosec
+  settings:
+    govet:
+      enable-all: false
+    gosec:
+      excludes:
+        - G115 # ECHONET Lite binary wire encoding and range-validated EPC byte conversions
+    funlen:
+      lines: 120
+      statements: 70
+      ignore-comments: true
+    dupl:
+      threshold: 100
+    revive:
+      rules:
+        - name: blank-imports
+        - name: context-as-argument
+        - name: dot-imports
+        - name: error-return
+        - name: error-strings
+        - name: error-naming
+        - name: exported
+        - name: if-return
+        - name: increment-decrement
+        - name: var-naming
+        - name: var-declaration
+        - name: package-comments
+        - name: range
+        - name: receiver-naming
+        - name: time-naming
+        - name: indent-error-flow
+        - name: errorf
+        - name: empty-block
+        - name: superfluous-else
+        - name: unreachable-code
+        - name: redefines-builtin-id
+  exclusions:
+    generated: lax
+    presets:
+      - comments
+      - common-false-positives
+      - legacy
+      - std-error-handling
+    paths:
+      - third_party$
+      - builtin$
+      - examples$
+    rules:
+      - path: '(.+)_test\.go'
+        linters:
+          - gocognit
+          - funlen
+          - dupl
+          - wastedassign
+          - copyloopvar
+formatters:
+  enable:
+    - gofmt
+  exclusions:
+    generated: lax
+    paths:
+      - third_party$
+      - builtin$
+      - examples$

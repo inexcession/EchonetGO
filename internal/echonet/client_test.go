@@ -563,3 +563,61 @@ func TestFPRoundingAfterScale(t *testing.T) {
 		})
 	}
 }
+
+func TestParsePropsToMetrics_MultiplierEPC(t *testing.T) {
+	mulSpec := specs.MetricSpec{
+		EPC:           0xC0,
+		Name:          "cumulative_energy_normal_kwh",
+		Size:          4,
+		Scale:         1,
+		Type:          "counter",
+		MultiplierEPC: 0xC2,
+		MultiplierMap: map[int]float64{0x00: 1, 0x02: 0.01},
+	}
+
+	t.Run("missing multiplier EPC skips metric", func(t *testing.T) {
+		props := []Property{{EPC: 0xC0, PDC: 4, EDT: []byte{0x00, 0x00, 0x03, 0xE8}}}
+		out := ParsePropsToMetrics(props, []specs.MetricSpec{mulSpec})
+		if _, ok := out["cumulative_energy_normal_kwh"]; ok {
+			t.Fatal("expected metric to be skipped when multiplier EPC is absent")
+		}
+	})
+
+	t.Run("unknown multiplier value skips metric", func(t *testing.T) {
+		props := []Property{
+			{EPC: 0xC0, PDC: 4, EDT: []byte{0x00, 0x00, 0x03, 0xE8}},
+			{EPC: 0xC2, PDC: 1, EDT: []byte{0x99}},
+		}
+		out := ParsePropsToMetrics(props, []specs.MetricSpec{mulSpec})
+		if _, ok := out["cumulative_energy_normal_kwh"]; ok {
+			t.Fatal("expected metric to be skipped when multiplier value is unknown")
+		}
+	})
+
+	t.Run("valid multiplier applies scale", func(t *testing.T) {
+		props := []Property{
+			{EPC: 0xC0, PDC: 4, EDT: []byte{0x00, 0x00, 0x03, 0xE8}},
+			{EPC: 0xC2, PDC: 1, EDT: []byte{0x02}},
+		}
+		out := ParsePropsToMetrics(props, []specs.MetricSpec{mulSpec})
+		if got := out["cumulative_energy_normal_kwh"].Value; got != 10 {
+			t.Fatalf("got %v, want 10", got)
+		}
+	})
+}
+
+func TestDecodeUID_IPFallbackWithNormalizedHost(t *testing.T) {
+	tr := NewTransport(false)
+	tr.SetNameResolver(func(ip string) string { return "living_ac" })
+	client := NewClient(tr, 5)
+
+	addr := "192.0.2.15:3610"
+	// Even when hostLabel includes device name, normalizeHost(addr) yields raw IP for decodeUID fallback.
+	if got := client.hostLabel(addr); got != "living_ac (192.0.2.15)" {
+		t.Fatalf("hostLabel = %q", got)
+	}
+	uid := decodeUID([]byte{0xFE}, normalizeHost(addr))
+	if uid != "002015" {
+		t.Fatalf("decodeUID fallback = %q, want 002015", uid)
+	}
+}

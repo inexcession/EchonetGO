@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  go-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.15.0
+          install-only: true
+      - run: make check
+      - run: go build ./...
+
+  packaging:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check Stable version
+        id: stable
+        shell: ruby {0}
+        run: |
+          require "yaml"
+          version = YAML.safe_load(File.read("addon_echonetgo/config.yaml")).fetch("version")
+          promoted = Gem::Version.new(version) >= Gem::Version.new("1.0.0")
+          File.open(ENV.fetch("GITHUB_OUTPUT"), "a") { |out| out.puts "promoted=#{promoted}" }
+      - name: Compare shared runtime files and options
+        if: steps.stable.outputs.promoted == 'true'
+        shell: ruby {0}
+        run: |
+          require "yaml"
+          stable = "addon_echonetgo"
+          beta = "addon_echonetgo_beta"
+          %w[rootfs apparmor.txt translations icon.png logo.png].each do |path|
+            abort "Runtime mismatch at #{path}" unless system("diff", "-ru", "#{stable}/#{path}", "#{beta}/#{path}")
+          end
+          configs = [stable, beta].map { |dir| YAML.safe_load(File.read("#{dir}/config.yaml")) }
+          %w[options schema].each do |key|
+            abort "Shared #{key} differs" unless configs.first.fetch(key) == configs.last.fetch(key)
+          end
+      - uses: frenck/action-addon-linter@v2
+        with:
+          path: addon_echonetgo_beta
+      - uses: frenck/action-addon-linter@v2
+        if: steps.stable.outputs.promoted == 'true'
+        with:
+          path: addon_echonetgo
+      - uses: docker/setup-buildx-action@v3
+      - name: Build Beta without publishing
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: addon_echonetgo_beta/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: false
+      - name: Build Stable without publishing
+        if: steps.stable.outputs.promoted == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: addon_echonetgo/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: false

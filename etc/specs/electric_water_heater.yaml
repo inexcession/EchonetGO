@@ -221,8 +221,8 @@ metrics:
     scale: 1
     type: gauge
     enum:
-      0x41: on
-      0x42: off
+      0x30: on
+      0x31: off
   - epc: 0xd8
     name: remaining_hot_water_volume
     help: "Remaining hot water volume"

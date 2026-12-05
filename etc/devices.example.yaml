@@ -1,71 +1,37 @@
-# EchonetGO configuration example.
-# Copy to etc/config.yaml or set ECHONET_CONFIG to your file path.
+# EchonetGO device inventory example.
 #
-# Environment variables override file values:
-#   ECHONET_LISTEN_ADDR, ECHONET_SCRAPE_TIMEOUT_SEC,
-#   ECHONET_STRICT_SOURCE_PORT_3610,
-#   ECHONET_DEVICES_PATH, ECHONET_SPECS_DIR, ECHONET_DEVICES (JSON)
-#   MQTT_BROKER, MQTT_USER, MQTT_PASS, MQTT_TOPIC_PREFIX, MQTT_DISCOVERY_PREFIX
+# Home Assistant Add-on:
+#   Place at /addon_configs/<slug>/devices.yaml on your HA host
+#   (mounted read-only at /config/devices.yaml inside the add-on container).
+#   Runtime and MQTT settings are configured in the HA Add-on UI.
+#
+# Standalone / Docker:
+#   Copy to etc/devices.yaml or set ECHONET_DEVICES_PATH=/path/to/devices.yaml.
+#   Configure runtime and MQTT settings via environment variables:
+#     ECHONET_LISTEN_ADDR, ECHONET_SCRAPE_TIMEOUT_SEC,
+#     ECHONET_STRICT_SOURCE_PORT_3610, ECHONET_METRICS_ENABLED,
+#     ECHONET_NOTIFICATIONS_ENABLED, ECHONET_FORCE_POLLING,
+#     ECHONET_MULTICAST_INTERFACES, ECHONET_SPECS_DIR, ECHONET_LOG_LEVEL,
+#     MQTT_BROKER, MQTT_USER, MQTT_PASS, MQTT_TOPIC_PREFIX, MQTT_DISCOVERY_PREFIX.
 
-listen_addr: ":9191"
-scrape_timeout_sec: 15
+devices:
+  - name: epcube_battery
+    ip: 192.0.2.10
+    class: storage_battery
+    manufacturer: "Eternalplanet Energy" # optional fallback if EPC 0x8A is unsupported
+    model: "EP Cube"                     # optional fallback if EPC 0x8C is unsupported
+    scrape_interval: 2m                  # optional per-device default override
+    labels:                              # optional extra Prometheus labels
+      location: utility_room
 
-# Keep source UDP port fixed to 3610 (recommended for devices that only reply
-# to requests sourced from port 3610).
-strict_source_port_3610: true
+  - name: living_ac
+    ip: 192.0.2.20
+    class: home_ac
 
-# Listen for device-initiated INF/INFC multicast notifications (default true).
-# Devices that broadcast state changes are reflected immediately without waiting
-# for the next poll cycle.
-notifications_enabled: true
+  - name: breaker_panel
+    ip: 192.0.2.30
+    class: power_dist_board
 
-# Always poll all EPCs even if recently pushed via notification (default false).
-# Useful for debugging or when you don't trust device push behavior.
-# force_polling: false
-
-# Network interfaces for multicast join. Leave empty (or omit) to auto-detect
-# all suitable IPv4 interfaces. Useful on multi-VLAN hosts.
-# multicast_interfaces:
-#   - eth0
-#   - eth0.3
-
-# Path to devices list (YAML or JSON). Optional if devices are listed below or in ECHONET_DEVICES.
-devices_path: "etc/devices.yaml"
-
-# Directory of device class specs (one .yaml per class). Default: etc/specs
-specs_dir: "etc/specs"
-
-# Optional: define devices inline instead of devices_path
-# devices:
-#   - name: epcube_battery
-#     ip: 192.168.1.10
-#     class: storage_battery
-#     manufacturer: "Eternalplanet"     # fallback if device doesn't report EPC 0x8A
-#     model: "EP Cube"                  # fallback if device doesn't report EPC 0x8C
-#     scrape_interval: 2m
-#   - name: living_ac
-#     ip: 192.168.1.20
-#     class: home_ac
-#   - name: breaker_panel
-#     ip: 192.168.1.30
-#     class: power_dist_board
-#   - name: panel_solar
-#     ip: 192.168.1.30
-#     class: home_solar
-#   - name: water_meter
-#     ip: 192.168.1.30
-#     class: water_flow_meter
-#   - name: gas_meter
-#     ip: 192.168.1.30
-#     class: gas_meter
-
-# MQTT publishing for Home Assistant auto-discovery.
-# Leave broker empty (or omit mqtt block) to disable.
-# When running as an HA add-on with mqtt: auto, the broker/credentials
-# are injected automatically via MQTT_HOST/MQTT_USERNAME/MQTT_PASSWORD.
-# mqtt:
-#   broker: "tcp://localhost:1883"
-#   username: ""
-#   password: ""
-#   topic_prefix: "echonetgo"         # state/availability published here
-#   discovery_prefix: "homeassistant" # HA MQTT auto-discovery prefix
+  - name: panel_solar
+    ip: 192.0.2.30
+    class: home_solar

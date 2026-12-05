@@ -69,7 +69,7 @@ metrics:
       0x40: normal
       0x41: break_open
       0x42: door_open
-      0x43: maunal_unlocked
+      0x43: manual_unlocked
       0x44: tampered
   - epc: 0xe6
     name: auto_lock_mode_setting
@@ -87,5 +87,5 @@ metrics:
     scale: 1
     type: gauge
     enum:
-      0x41: normal
-      0x42: battery_replacement_notification
+      0x40: normal
+      0x41: battery_replacement_notification

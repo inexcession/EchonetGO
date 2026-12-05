@@ -3,6 +3,8 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -116,7 +118,7 @@ devices:
     ip: 10.0.0.2
     class: home_solar
 `
-	if err := os.WriteFile(devFile, []byte(content), 0644); err != nil {
+	if err := os.WriteFile(devFile, []byte(content), 0600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("ECHONET_DEVICES_PATH", devFile)
@@ -219,5 +221,104 @@ func TestMQTTEnabled(t *testing.T) {
 	cfg.MQTT.Broker = "tcp://test:1883"
 	if !cfg.MQTTEnabled() {
 		t.Fatal("MQTTEnabled() should be true")
+	}
+}
+
+func TestLoad_MulticastInterfacesTrimsWhitespace(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("ECHONET_DEVICES_PATH", filepath.Join(t.TempDir(), "nonexistent.yaml"))
+	t.Setenv("ECHONET_MULTICAST_INTERFACES", " eth0 , , 192.0.2.10 , end0.10 ")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	want := []string{"eth0", "192.0.2.10", "end0.10"}
+	if !reflect.DeepEqual(cfg.MulticastInterfaces, want) {
+		t.Fatalf("MulticastInterfaces = %v, want %v", cfg.MulticastInterfaces, want)
+	}
+}
+
+func TestLoad_SanitizesNonHANames(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("ECHONET_DEVICES_PATH", filepath.Join(t.TempDir(), "nonexistent.yaml"))
+	t.Setenv("ECHONET_DEVICES", `[{"name":"Living AC (2F)","ip":"192.0.2.1","class":"home_ac"}]`)
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if got := cfg.Devices[0].Name; got != "Living_AC__2F_" {
+		t.Fatalf("Name = %q, want Living_AC__2F_", got)
+	}
+}
+
+func TestConfig_ValidateRejectsInvalidInputs(t *testing.T) {
+	cases := []struct {
+		name    string
+		devices []Device
+		wantErr string
+	}{
+		{
+			name: "duplicate post-sanitization name",
+			devices: []Device{
+				{Name: "my+ac", IP: "192.0.2.1", Class: "home_ac"},
+				{Name: "my_ac", IP: "192.0.2.2", Class: "home_ac"},
+			},
+			wantErr: "duplicate device name",
+		},
+		{
+			name:    "invalid ip",
+			devices: []Device{{Name: "ac", IP: "not-an-ip", Class: "home_ac"}},
+			wantErr: "invalid ip",
+		},
+		{
+			name:    "invalid scrape_interval",
+			devices: []Device{{Name: "ac", IP: "192.0.2.1", Class: "home_ac", ScrapeInterval: "0s"}},
+			wantErr: "invalid scrape_interval",
+		},
+		{
+			name:    "unparseable scrape_interval",
+			devices: []Device{{Name: "ac", IP: "192.0.2.1", Class: "home_ac", ScrapeInterval: "bogus"}},
+			wantErr: "invalid scrape_interval",
+		},
+		{
+			name:    "reserved label key",
+			devices: []Device{{Name: "ac", IP: "192.0.2.1", Class: "home_ac", Labels: map[string]string{"device": "foo"}}},
+			wantErr: "reserved",
+		},
+		{
+			name:    "double underscore label key",
+			devices: []Device{{Name: "ac", IP: "192.0.2.1", Class: "home_ac", Labels: map[string]string{"__meta": "foo"}}},
+			wantErr: "must not start with",
+		},
+		{
+			name:    "invalid prometheus label key",
+			devices: []Device{{Name: "ac", IP: "192.0.2.1", Class: "home_ac", Labels: map[string]string{"bad-key": "foo"}}},
+			wantErr: "invalid Prometheus label key",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &Config{Devices: tc.devices}
+			cfg.Sanitize()
+			err := cfg.Validate()
+			if err == nil {
+				t.Fatalf("Validate() expected error containing %q, got nil", tc.wantErr)
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("Validate() error = %q, want substring %q", err.Error(), tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestValidateUnusableDevice(t *testing.T) {
+	for _, dev := range []Device{{Name: sanitizeDeviceName("リビング"), IP: "192.0.2.1", Class: "home_ac"}, {Name: "ac", IP: "2001:db8::1", Class: "home_ac"}} {
+		cfg := Config{Devices: []Device{dev}}
+		if cfg.Validate() == nil {
+			t.Errorf("accepted %+v", dev)
+		}
 	}
 }

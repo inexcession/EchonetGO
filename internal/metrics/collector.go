@@ -29,6 +29,7 @@ type enumMeta struct {
 // detached poller. Collect emits const metrics from a cache snapshot and never
 // does network I/O.
 type Collector struct {
+	baseClasses    map[string]string
 	cfg            *config.Config
 	cache          *poller.Cache
 	extraLabelKeys []string
@@ -38,6 +39,7 @@ type Collector struct {
 	lastScrapeTimestamp *prometheus.Desc
 	deviceInfo          *prometheus.Desc
 	metricDescs         map[string]map[string]*prometheus.Desc
+	enumDescs           map[string]map[string]*prometheus.Desc
 	enumMetricDescs     map[string]map[string]enumMeta
 }
 
@@ -49,6 +51,7 @@ func NewCollector(cfg *config.Config, cache *poller.Cache, deviceSpecs map[strin
 	infoLabelNames := append(append([]string{}, allLabelNames...), "manufacturer", "product_code", "uid")
 
 	c := &Collector{
+		baseClasses:    make(map[string]string),
 		cfg:            cfg,
 		cache:          cache,
 		extraLabelKeys: extraLabelKeys,
@@ -77,30 +80,85 @@ func NewCollector(cfg *config.Config, cache *poller.Cache, deviceSpecs map[strin
 			nil,
 		),
 		metricDescs:     make(map[string]map[string]*prometheus.Desc),
+		enumDescs:       make(map[string]map[string]*prometheus.Desc),
 		enumMetricDescs: make(map[string]map[string]enumMeta),
 	}
 
-	for class, spec := range deviceSpecs {
+	// Process base classes before vendor overrides so canonical descriptors use
+	// the base class's help text and subsystem, and vendor-only metrics attach
+	// to the same base class descriptor map.
+	specKeys := make([]string, 0, len(deviceSpecs))
+	for k := range deviceSpecs {
+		specKeys = append(specKeys, k)
+	}
+	sort.Slice(specKeys, func(i, j int) bool {
+		bi := baseClassForSpecKey(specKeys[i], deviceSpecs)
+		bj := baseClassForSpecKey(specKeys[j], deviceSpecs)
+		iv := bi != specKeys[i]
+		jv := bj != specKeys[j]
+		if iv != jv {
+			return !iv
+		}
+		return specKeys[i] < specKeys[j]
+	})
+
+	for _, specKey := range specKeys {
+		spec := deviceSpecs[specKey]
 		if spec == nil {
 			continue
 		}
-		c.metricDescs[class] = make(map[string]*prometheus.Desc)
-		c.enumMetricDescs[class] = make(map[string]enumMeta)
+		baseClass := baseClassForSpecKey(specKey, deviceSpecs)
+		c.baseClasses[specKey] = baseClass
+		subsystem := subsystemForClass(baseClass)
+		if c.metricDescs[baseClass] == nil {
+			c.metricDescs[baseClass] = make(map[string]*prometheus.Desc)
+		}
+		if c.enumDescs[baseClass] == nil {
+			c.enumDescs[baseClass] = make(map[string]*prometheus.Desc)
+		}
+		if c.enumMetricDescs[specKey] == nil {
+			c.enumMetricDescs[specKey] = make(map[string]enumMeta)
+		}
 		for _, m := range spec.Metrics {
-			subsystem := subsystemForClass(class)
-			c.metricDescs[class][m.Name] = prometheus.NewDesc(
-				prometheus.BuildFQName(namespace, subsystem, m.Name),
-				m.Help,
-				allLabelNames,
-				nil,
-			)
+			if _, exists := c.metricDescs[baseClass][m.Name]; !exists {
+				c.metricDescs[baseClass][m.Name] = prometheus.NewDesc(
+					prometheus.BuildFQName(namespace, subsystem, m.Name),
+					m.Help,
+					allLabelNames,
+					nil,
+				)
+			}
 			if len(m.Enum) > 0 {
-				c.enumMetricDescs[class][m.Name] = buildEnumMeta(subsystem, m, allLabelNames)
+				enumDesc, exists := c.enumDescs[baseClass][m.Name]
+				if !exists {
+					meta := buildEnumMeta(subsystem, m, allLabelNames)
+					c.enumDescs[baseClass][m.Name] = meta.desc
+					c.enumMetricDescs[specKey][m.Name] = meta
+				} else {
+					c.enumMetricDescs[specKey][m.Name] = buildEnumMetaWithDesc(enumDesc, m)
+				}
 			}
 		}
 	}
 
 	return c
+}
+
+func baseClassForSpecKey(specKey string, deviceSpecs map[string]*specs.DeviceSpec) string {
+	idx := strings.LastIndexByte(specKey, '_')
+	if idx <= 0 || len(specKey)-idx-1 != 6 {
+		return specKey
+	}
+	for _, r := range specKey[idx+1:] {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return specKey
+		}
+	}
+	base := specKey[:idx]
+	if _, ok := deviceSpecs[base]; ok {
+		return base
+	}
+	return specKey
 }
 
 // Describe implements prometheus.Collector. No cache access; all descriptors
@@ -115,9 +173,9 @@ func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 			ch <- d
 		}
 	}
-	for _, byMetric := range c.enumMetricDescs {
-		for _, meta := range byMetric {
-			ch <- meta.desc
+	for _, descs := range c.enumDescs {
+		for _, d := range descs {
+			ch <- d
 		}
 	}
 }
@@ -149,15 +207,24 @@ func (c *Collector) collectDevice(ch chan<- prometheus.Metric, dev config.Device
 		ch <- prometheus.MustNewConstMetric(c.lastScrapeTimestamp, prometheus.GaugeValue, float64(lastScrape.Unix()), labels...)
 	}
 
-	c.collectDeviceMetrics(ch, dev.Class, labels, metrics)
+	enumSpecKey := dev.Class
+	baseClass := c.baseClasses[dev.Class]
+	if dev.Class == baseClass && info.ManufacturerCode != "" {
+		vendorKey := dev.Class + "_" + info.ManufacturerCode
+		if _, ok := c.enumMetricDescs[vendorKey]; ok {
+			enumSpecKey = vendorKey
+		}
+	}
+	c.collectDeviceMetrics(ch, baseClass, enumSpecKey, labels, metrics)
 }
 
-func (c *Collector) collectDeviceMetrics(ch chan<- prometheus.Metric, class string, labels []string, metrics map[string]echonet.MetricValue) {
+func (c *Collector) collectDeviceMetrics(ch chan<- prometheus.Metric, class, enumSpecKey string, labels []string, metrics map[string]echonet.MetricValue) {
 	classDescs, ok := c.metricDescs[class]
 	if !ok {
 		return
 	}
-	classEnumDescs := c.enumMetricDescs[class]
+	classEnumDescs := c.enumMetricDescs[enumSpecKey]
+	baseEnumDescs := c.enumMetricDescs[class]
 
 	for name, mv := range metrics {
 		desc, ok := classDescs[name]
@@ -171,6 +238,9 @@ func (c *Collector) collectDeviceMetrics(ch chan<- prometheus.Metric, class stri
 		ch <- prometheus.MustNewConstMetric(desc, vt, mv.Value, labels...)
 
 		meta, hasEnum := classEnumDescs[name]
+		if !hasEnum && enumSpecKey != class {
+			meta, hasEnum = baseEnumDescs[name]
+		}
 		if !hasEnum {
 			continue
 		}
@@ -270,6 +340,11 @@ func buildEnumMeta(subsystem string, m specs.MetricSpec, labels []string) enumMe
 		descLabels,
 		nil,
 	)
+
+	return buildEnumMetaWithDesc(desc, m)
+}
+
+func buildEnumMetaWithDesc(desc *prometheus.Desc, m specs.MetricSpec) enumMeta {
 
 	keys := make([]int, 0, len(m.Enum))
 	for value := range m.Enum {

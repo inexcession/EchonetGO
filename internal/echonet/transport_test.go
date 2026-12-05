@@ -1,8 +1,10 @@
 package echonet
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"net"
 	"syscall"
 	"testing"
 	"time"
@@ -101,7 +103,7 @@ func TestInFlightCounter(t *testing.T) {
 
 func TestExpiredWaiters(t *testing.T) {
 	tr := NewTransport(false)
-	key := "192.168.3.249:0042"
+	key := "192.0.2.249:0042"
 
 	// Pop non-existent key
 	if _, ok := tr.checkAndPopExpiredWaiter(key); ok {
@@ -124,5 +126,115 @@ func TestExpiredWaiters(t *testing.T) {
 	// Second pop should return false (already popped)
 	if _, ok := tr.checkAndPopExpiredWaiter(key); ok {
 		t.Fatal("expected ok=false after waiter was already popped")
+	}
+}
+
+func TestFormatCallerInfo(t *testing.T) {
+	tr := NewTransport(false)
+	if got := tr.formatCallerInfo(""); got != " (in_flight=0)" {
+		t.Fatalf("formatCallerInfo(\"\") = %q, want %q", got, " (in_flight=0)")
+	}
+	tr.inFlight.Add(3)
+	if got := tr.formatCallerInfo("epcube:scraper"); got != ` (caller="epcube:scraper", in_flight=3)` {
+		t.Fatalf("formatCallerInfo(\"epcube:scraper\") = %q", got)
+	}
+}
+
+func TestDispatchFixedConnFrame(t *testing.T) {
+	addr := &net.UDPAddr{IP: net.ParseIP("192.168.0.10"), Port: echonetPort}
+	payload := []byte{0x10, 0x81, 0x12, 0x34, 0x01, 0x30, 0x01, 0x05, 0xFF, 0x01, 0x72, 0x00}
+
+	t.Run("routes matching waiter", func(t *testing.T) {
+		tr := NewTransport(false)
+		waitCh := make(chan UDPFrame, 1)
+		infCh := make(chan UDPFrame, 1)
+		tr.SetNotificationChan(infCh)
+		key := waiterKey("192.168.0.10", 0x1234)
+		tr.addWaiter(key, waitCh)
+
+		tr.dispatchFixedConnFrame(addr, payload)
+
+		select {
+		case got := <-waitCh:
+			if !bytes.Equal(got.Data, payload) {
+				t.Fatalf("waiter payload = % x, want % x", got.Data, payload)
+			}
+		default:
+			t.Fatal("expected frame on waiter channel")
+		}
+		select {
+		case got := <-infCh:
+			t.Fatalf("did not expect frame on notification channel, got % x", got.Data)
+		default:
+		}
+	})
+
+	t.Run("routes unsolicited frame to notification channel", func(t *testing.T) {
+		tr := NewTransport(false)
+		infCh := make(chan UDPFrame, 1)
+		tr.SetNotificationChan(infCh)
+		tr.recordExpiredWaiter(waiterKey("192.168.0.10", 0x1234), "test:caller")
+
+		tr.dispatchFixedConnFrame(addr, payload)
+
+		select {
+		case got := <-infCh:
+			if !bytes.Equal(got.Data, payload) {
+				t.Fatalf("notification payload = % x, want % x", got.Data, payload)
+			}
+		default:
+			t.Fatal("expected frame on notification channel")
+		}
+		if _, ok := tr.checkAndPopExpiredWaiter(waiterKey("192.168.0.10", 0x1234)); ok {
+			t.Fatal("expected expired waiter entry to be popped")
+		}
+	})
+}
+
+func TestResolveMulticastInterface(t *testing.T) {
+	ifaces, err := net.Interfaces()
+	if err != nil || len(ifaces) == 0 {
+		t.Skip("no local network interfaces available")
+	}
+	sampleIface := ifaces[0].Name
+
+	t.Run("accepts interface name with whitespace", func(t *testing.T) {
+		iface, label, err := resolveMulticastInterface(" " + sampleIface + " ")
+		if err != nil {
+			t.Fatalf("resolveMulticastInterface(%q) error = %v", sampleIface, err)
+		}
+		if iface == nil || iface.Name != sampleIface || label != sampleIface {
+			t.Fatalf("got iface=%v label=%q, want %q", iface, label, sampleIface)
+		}
+	})
+
+	t.Run("accepts IPv4 address", func(t *testing.T) {
+		_, label, err := resolveMulticastInterface(" 127.0.0.1 ")
+		if err != nil {
+			t.Fatalf("resolveMulticastInterface(127.0.0.1) error = %v", err)
+		}
+		if label == "" {
+			t.Fatal("expected non-empty label for IPv4 address")
+		}
+	})
+
+	t.Run("rejects unknown interface name", func(t *testing.T) {
+		if _, _, err := resolveMulticastInterface("nonexistent_iface_99"); err == nil {
+			t.Fatal("expected error for unknown interface name")
+		}
+	})
+
+	t.Run("rejects empty entry", func(t *testing.T) {
+		if _, _, err := resolveMulticastInterface("   "); err == nil {
+			t.Fatal("expected error for empty entry")
+		}
+	})
+}
+
+func TestResolveInvalidMulticastAddress(t *testing.T) {
+	for _, addr := range []string{"::1", "255.255.255.255"} {
+		if _, _, err := resolveMulticastInterface(addr); err == nil {
+			t.Errorf("accepted %s", addr)
+		}
 	}
 }

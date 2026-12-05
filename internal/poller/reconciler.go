@@ -96,8 +96,11 @@ func (r *CapabilityReconciler) ReconcileDevice(lifetimeCtx context.Context, dev 
 // RefreshDevice updates device identity (0x8A/0x83/0x8C) and reconciles any missing maps,
 // using singleflight to prevent collisions with concurrent scrapes or commands.
 func (r *CapabilityReconciler) RefreshDevice(ctx context.Context, dev config.Device, eoj [3]byte) {
+	if r == nil {
+		return
+	}
 	client := r.getClient()
-	if r == nil || client == nil {
+	if client == nil {
 		return
 	}
 	key := deviceKey(dev)
@@ -135,42 +138,32 @@ func (r *CapabilityReconciler) doReconcile(lifetimeCtx context.Context, dev conf
 	ctx, cancel := context.WithTimeout(lifetimeCtx, reconcileTotalTimeout)
 	defer cancel()
 
-	updated := false
-
 	// 1. Reconcile writable property map (0x9E / SETMAP) if missing
-	if !r.cache.HasWritableMap(dev) && ctx.Err() == nil {
-		queryCtx, queryCancel := context.WithTimeout(ctx, reconcilePerQueryTimeout)
-		writable, err := client.GetWritablePropertyMap(queryCtx, dev.IP, eoj)
-		queryCancel()
-		if err != nil {
-			pollerLog.Debugf("device %s (%s): reconciler read SETMAP (0x9E) failed: %v", dev.Name, dev.IP, err)
-			if echonet.IsGetSNA(err) {
-				r.cache.SetWritableEPCs(dev, map[byte]struct{}{})
-				updated = true
-			}
-		} else {
-			r.cache.SetWritableEPCs(dev, writable)
-			updated = true
-			pollerLog.Infof("device %s (%s): self-healed writable property map (0x9E) with %d EPCs", dev.Name, dev.IP, len(writable))
-		}
-	}
+	updated := r.reconcilePropertyMap(
+		ctx,
+		dev,
+		(*Cache).HasWritableMap,
+		func(queryCtx context.Context) (map[byte]struct{}, error) {
+			return client.GetWritablePropertyMap(queryCtx, dev.IP, eoj)
+		},
+		(*Cache).SetWritableEPCs,
+		"SETMAP (0x9E)",
+		"writable property map (0x9E)",
+	)
 
 	// 2. Reconcile notification property map (0x9D / STATMAP) if missing
-	if !r.cache.HasNotificationMap(dev) && ctx.Err() == nil {
-		queryCtx, queryCancel := context.WithTimeout(ctx, reconcilePerQueryTimeout)
-		notify, err := client.GetNotificationPropertyMap(queryCtx, dev.IP, eoj)
-		queryCancel()
-		if err != nil {
-			pollerLog.Debugf("device %s (%s): reconciler read STATMAP (0x9D) failed: %v", dev.Name, dev.IP, err)
-			if echonet.IsGetSNA(err) {
-				r.cache.SetNotificationEPCs(dev, map[byte]struct{}{})
-				updated = true
-			}
-		} else {
-			r.cache.SetNotificationEPCs(dev, notify)
-			updated = true
-			pollerLog.Infof("device %s (%s): self-healed notification property map (0x9D) with %d EPCs", dev.Name, dev.IP, len(notify))
-		}
+	if r.reconcilePropertyMap(
+		ctx,
+		dev,
+		(*Cache).HasNotificationMap,
+		func(queryCtx context.Context) (map[byte]struct{}, error) {
+			return client.GetNotificationPropertyMap(queryCtx, dev.IP, eoj)
+		},
+		(*Cache).SetNotificationEPCs,
+		"STATMAP (0x9D)",
+		"notification property map (0x9D)",
+	) {
+		updated = true
 	}
 
 	// 3. Reconcile device identity (0x8A / 0x83 / 0x8C) if missing
@@ -191,4 +184,32 @@ func (r *CapabilityReconciler) doReconcile(lifetimeCtx context.Context, dev conf
 	if updated {
 		r.cache.TriggerUpdate(dev)
 	}
+}
+
+func (r *CapabilityReconciler) reconcilePropertyMap(
+	ctx context.Context,
+	dev config.Device,
+	hasMap func(*Cache, config.Device) bool,
+	fetch func(context.Context) (map[byte]struct{}, error),
+	setMap func(*Cache, config.Device, map[byte]struct{}),
+	mapName string,
+	mapDesc string,
+) bool {
+	if hasMap(r.cache, dev) || ctx.Err() != nil {
+		return false
+	}
+	queryCtx, queryCancel := context.WithTimeout(ctx, reconcilePerQueryTimeout)
+	epcs, err := fetch(queryCtx)
+	queryCancel()
+	if err != nil {
+		pollerLog.Debugf("device %s (%s): reconciler read %s failed: %v", dev.Name, dev.IP, mapName, err)
+		if echonet.IsGetSNA(err) {
+			setMap(r.cache, dev, map[byte]struct{}{})
+			return true
+		}
+		return false
+	}
+	setMap(r.cache, dev, epcs)
+	pollerLog.Infof("device %s (%s): self-healed %s with %d EPCs", dev.Name, dev.IP, mapDesc, len(epcs))
+	return true
 }

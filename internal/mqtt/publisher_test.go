@@ -3,8 +3,15 @@ package mqtt
 import (
 	"encoding/json"
 	"fmt"
+	"sync"
 	"testing"
+	"time"
 
+	pahomqtt "github.com/eclipse/paho.mqtt.golang"
+
+	"github.com/inexcession/echonetgo/internal/config"
+	"github.com/inexcession/echonetgo/internal/echonet"
+	"github.com/inexcession/echonetgo/internal/poller"
 	"github.com/inexcession/echonetgo/internal/specs"
 )
 
@@ -268,7 +275,7 @@ func TestIsLightEPC_WithScenes(t *testing.T) {
 
 func TestHaLightDiscoveryPayload_JSONStructure(t *testing.T) {
 	payload := haLightDiscoveryPayload{
-		Name:                   "Living Room",
+		Name:                   nil,
 		UniqueID:               "echonetgo_living_room_light",
 		CommandTopic:           "echonetgo/living_room/light/power/set",
 		StateTopic:             "echonetgo/living_room/light/power/state",
@@ -307,6 +314,9 @@ func TestHaLightDiscoveryPayload_JSONStructure(t *testing.T) {
 	device, _ := decoded["device"].(map[string]interface{})
 	if device == nil {
 		t.Fatal("device missing")
+	}
+	if nameVal, exists := decoded["name"]; !exists || nameVal != nil {
+		t.Fatalf("name = %v (exists=%v), want explicit null", nameVal, exists)
 	}
 }
 
@@ -365,4 +375,310 @@ func TestFanModesFromSpec(t *testing.T) {
 			t.Errorf("got %v, want nil", got)
 		}
 	})
+}
+
+type fakeToken struct {
+	pahomqtt.Token
+	err error
+}
+
+func (fakeToken) WaitTimeout(time.Duration) bool { return true }
+func (t fakeToken) Error() error                 { return t.err }
+
+type publishedMsg struct {
+	topic    string
+	retained bool
+	payload  []byte
+}
+
+type fakeMQTTClient struct {
+	pahomqtt.Client
+	mu        sync.Mutex
+	publishes []publishedMsg
+	failNext  bool
+	connected bool
+}
+
+func (f *fakeMQTTClient) IsConnected() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.connected
+}
+
+func (f *fakeMQTTClient) Publish(topic string, _ byte, retained bool, payload interface{}) pahomqtt.Token {
+	var data []byte
+	switch v := payload.(type) {
+	case string:
+		data = []byte(v)
+	case []byte:
+		data = append([]byte(nil), v...)
+	}
+	f.mu.Lock()
+	f.publishes = append(f.publishes, publishedMsg{topic: topic, retained: retained, payload: data})
+	shouldFail := f.failNext
+	f.mu.Unlock()
+	if shouldFail {
+		return fakeToken{err: fmt.Errorf("broker unavailable")}
+	}
+	return fakeToken{}
+}
+
+func (f *fakeMQTTClient) byTopic() map[string]string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make(map[string]string, len(f.publishes))
+	for _, p := range f.publishes {
+		out[p.topic] = string(p.payload)
+	}
+	return out
+}
+
+func TestPublishClimateState(t *testing.T) {
+	i41, i42 := 0x41, 0x42
+	cl := &specs.ClimateSpec{
+		ModeEPC:               0xB0,
+		TemperatureEPC:        0xB3,
+		CurrentTemperatureEPC: 0xBB,
+		FanModeEPC:            0xA0,
+		Modes:                 map[string]*int{"off": nil, "auto": &i41, "cool": &i42},
+	}
+	metricSpecs := []specs.MetricSpec{
+		{EPC: 0x80, Name: "operation_status"},
+		{EPC: 0xB0, Name: "operation_mode"},
+		{EPC: 0xB3, Name: "set_temperature"},
+		{EPC: 0xBB, Name: "indoor_temperature"},
+		{EPC: 0xA0, Name: "fan_mode"},
+	}
+	dev := config.Device{Name: "ac_test"}
+
+	t.Run("PowerOffOverridesMode", func(t *testing.T) {
+		fc := &fakeMQTTClient{}
+		p := &Publisher{client: fc, topicPrefix: "echonetgo"}
+		metrics := map[string]echonet.MetricValue{
+			"operation_status":   {Value: 0x31},
+			"operation_mode":     {Value: 0x42},
+			"set_temperature":    {Value: 24},
+			"indoor_temperature": {Value: 26},
+			"fan_mode":           {Value: 0x41, EnumLabel: "auto"},
+		}
+		p.publishClimateState(dev, metrics, metricSpecs, cl)
+		got := fc.byTopic()
+		if got["echonetgo/ac_test/climate/mode/state"] != "off" {
+			t.Fatalf("mode = %q, want off", got["echonetgo/ac_test/climate/mode/state"])
+		}
+		if got["echonetgo/ac_test/climate/temperature/state"] != "24" {
+			t.Fatalf("temperature = %q, want 24", got["echonetgo/ac_test/climate/temperature/state"])
+		}
+		if got["echonetgo/ac_test/climate/current_temperature"] != "26" {
+			t.Fatalf("current_temperature = %q, want 26", got["echonetgo/ac_test/climate/current_temperature"])
+		}
+		if got["echonetgo/ac_test/climate/fan_mode/state"] != "auto" {
+			t.Fatalf("fan_mode = %q, want auto", got["echonetgo/ac_test/climate/fan_mode/state"])
+		}
+	})
+
+	t.Run("PowerOnResolvesMode", func(t *testing.T) {
+		fc := &fakeMQTTClient{}
+		p := &Publisher{client: fc, topicPrefix: "echonetgo"}
+		metrics := map[string]echonet.MetricValue{
+			"operation_status": {Value: 0x30},
+			"operation_mode":   {Value: 0x42},
+		}
+		p.publishClimateState(dev, metrics, metricSpecs, cl)
+		got := fc.byTopic()
+		if got["echonetgo/ac_test/climate/mode/state"] != "cool" {
+			t.Fatalf("mode = %q, want cool", got["echonetgo/ac_test/climate/mode/state"])
+		}
+	})
+
+	t.Run("UnknownRawModeLeftUnpublished", func(t *testing.T) {
+		fc := &fakeMQTTClient{}
+		p := &Publisher{client: fc, topicPrefix: "echonetgo"}
+		metrics := map[string]echonet.MetricValue{
+			"operation_status": {Value: 0x30},
+			"operation_mode":   {Value: 0x99},
+		}
+		p.publishClimateState(dev, metrics, metricSpecs, cl)
+		got := fc.byTopic()
+		if _, ok := got["echonetgo/ac_test/climate/mode/state"]; ok {
+			t.Fatalf("expected unknown raw mode to be unpublished, got %q", got["echonetgo/ac_test/climate/mode/state"])
+		}
+	})
+}
+
+func TestPublishLightState(t *testing.T) {
+	dev := config.Device{Name: "light_test"}
+
+	t.Run("ColorSettingEffect", func(t *testing.T) {
+		fc := &fakeMQTTClient{}
+		p := &Publisher{client: fc, topicPrefix: "echonetgo"}
+		lt := &specs.LightSpec{
+			BrightnessEPC:   0xB0,
+			ColorSettingEPC: 0xB1,
+			ColorSettings:   map[string]int{"white": 0x42},
+		}
+		metricSpecs := []specs.MetricSpec{
+			{EPC: 0x80, Name: "operation_status"},
+			{EPC: 0xB0, Name: "brightness"},
+			{EPC: 0xB1, Name: "color_setting"},
+		}
+		metrics := map[string]echonet.MetricValue{
+			"operation_status": {Value: 0x30},
+			"brightness":       {Value: 75},
+			"color_setting":    {Value: 0x42, EnumLabel: "white"},
+		}
+		p.publishLightState(dev, metrics, metricSpecs, lt)
+		got := fc.byTopic()
+		if got["echonetgo/light_test/light/power/state"] != "ON" {
+			t.Fatalf("power = %q, want ON", got["echonetgo/light_test/light/power/state"])
+		}
+		if got["echonetgo/light_test/light/brightness/state"] != "75" {
+			t.Fatalf("brightness = %q, want 75", got["echonetgo/light_test/light/brightness/state"])
+		}
+		if got["echonetgo/light_test/light/effect/state"] != "white" {
+			t.Fatalf("effect = %q, want white", got["echonetgo/light_test/light/effect/state"])
+		}
+	})
+
+	t.Run("SceneEffectAndPowerOff", func(t *testing.T) {
+		fc := &fakeMQTTClient{}
+		p := &Publisher{client: fc, topicPrefix: "echonetgo"}
+		lt := &specs.LightSpec{
+			SceneEPC:  0xC0,
+			MaxScenes: 4,
+		}
+		metricSpecs := []specs.MetricSpec{
+			{EPC: 0x80, Name: "operation_status"},
+			{EPC: 0xC0, Name: "scene"},
+		}
+		metrics := map[string]echonet.MetricValue{
+			"operation_status": {Value: 0x31},
+			"scene":            {Value: 3},
+		}
+		p.publishLightState(dev, metrics, metricSpecs, lt)
+		got := fc.byTopic()
+		if got["echonetgo/light_test/light/power/state"] != "OFF" {
+			t.Fatalf("power = %q, want OFF", got["echonetgo/light_test/light/power/state"])
+		}
+		if got["echonetgo/light_test/light/effect/state"] != "scene_3" {
+			t.Fatalf("effect = %q, want scene_3", got["echonetgo/light_test/light/effect/state"])
+		}
+	})
+}
+
+func TestPublishWritableState_Switch(t *testing.T) {
+	dev := config.Device{Name: "sw_dev"}
+	ms := []specs.MetricSpec{{
+		EPC:         0x90,
+		Name:        "timer_switch",
+		Enum:        map[int]string{0x41: "on", 0x42: "off"},
+		ReverseEnum: map[string]int{"on": 0x41, "off": 0x42},
+	}}
+	writable := map[byte]struct{}{0x90: {}}
+
+	cases := []struct {
+		name string
+		mv   echonet.MetricValue
+		want string
+	}{
+		{"enum on", echonet.MetricValue{Value: 0x41, EnumLabel: "on"}, "ON"},
+		{"enum off", echonet.MetricValue{Value: 0x42, EnumLabel: "off"}, "OFF"},
+		{"enum custom", echonet.MetricValue{Value: 0x43, EnumLabel: "eco"}, "eco"},
+		{"numeric nonzero", echonet.MetricValue{Value: 1}, "ON"},
+		{"numeric zero", echonet.MetricValue{Value: 0}, "OFF"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fc := &fakeMQTTClient{}
+			p := &Publisher{client: fc, topicPrefix: "echonetgo"}
+			p.publishWritableState(dev, map[string]echonet.MetricValue{"timer_switch": tc.mv}, ms, writable, nil, nil)
+			got := fc.byTopic()["echonetgo/sw_dev/switch/timer_switch/state"]
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestBuildClientOptions_ConfiguresLWT(t *testing.T) {
+	opts := buildClientOptions(config.MQTTConfig{
+		Broker:      "tcp://192.0.2.10:1883",
+		TopicPrefix: "home/iot/echonetgo/",
+	}, nil)
+	if !opts.WillEnabled {
+		t.Fatal("expected WillEnabled=true")
+	}
+	if opts.WillTopic != "home/iot/echonetgo/bridge/availability" {
+		t.Fatalf("WillTopic = %q, want home/iot/echonetgo/bridge/availability", opts.WillTopic)
+	}
+	if string(opts.WillPayload) != "offline" {
+		t.Fatalf("WillPayload = %q, want offline", string(opts.WillPayload))
+	}
+	if !opts.WillRetained || opts.WillQos != qos {
+		t.Fatalf("WillRetained=%v WillQos=%d, want true and %d", opts.WillRetained, opts.WillQos, qos)
+	}
+}
+
+func TestPublisher_HandleConnectResetsDiscoveryAndRequeuesLastStates(t *testing.T) {
+	fc := &fakeMQTTClient{}
+	p := newTestPublisher()
+	p.client = fc
+	p.topicPrefix = "echonetgo"
+	p.discoveryPrefix = "homeassistant"
+	p.published["devA"] = "old|key|w:0"
+	p.publishedWritable = map[string]map[string]struct{}{
+		"devA": {"timer": {}},
+	}
+
+	p.EnqueueDeviceState(dstate("devA", 42))
+	// Drain initial queued item before simulating reconnect.
+	p.publishFn = func(st poller.DeviceState) {}
+	p.drainPending()
+
+	cbDone := make(chan struct{})
+	p.RegisterOnConnect(func(pahomqtt.Client) { close(cbDone) })
+
+	requeued := make(chan poller.DeviceState, 1)
+	p.publishFn = func(st poller.DeviceState) { requeued <- st }
+	p.handleConnect(fc)
+
+	p.mu.Lock()
+	pubLen := len(p.published)
+	writLen := len(p.publishedWritable)
+	p.mu.Unlock()
+	if pubLen != 0 || writLen != 0 {
+		t.Fatalf("expected discovery caches reset on connect, got published=%d writable=%d", pubLen, writLen)
+	}
+
+	select {
+	case <-cbDone:
+	case <-time.After(time.Second):
+		t.Fatal("onConnect callback not invoked")
+	}
+
+	p.drainPending()
+	select {
+	case st := <-requeued:
+		if st.Device.Name != "devA" || st.Metrics["m"].Value != 42 {
+			t.Fatalf("unexpected requeued state: %+v", st)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected last state to be re-enqueued on reconnect")
+	}
+}
+
+func TestReconnectRejectsStaleDiscoveryAndPreservesPendingState(t *testing.T) {
+	p := newTestPublisher()
+	gen := p.connectGen
+	p.resetDiscovery()
+	p.commitDiscovery(gen, "meter", "old", map[string]struct{}{"old": {}})
+	if len(p.published) != 0 || len(p.publishedWritable) != 0 {
+		t.Fatal("previous connection restored stale discovery")
+	}
+	p.EnqueueDeviceState(dstate("meter", 42))
+	p.lastStates["meter"] = dstate("meter", 1)
+	p.requeueLastStates()
+	if p.pending["meter"].Metrics["m"].Value != 42 || p.lastStates["meter"].Metrics["m"].Value != 1 {
+		t.Fatal("replay changed a pending or cached state")
+	}
 }

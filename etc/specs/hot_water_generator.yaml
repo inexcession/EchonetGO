@@ -190,7 +190,7 @@ metrics:
   - epc: 0xee
     name: bath_hot_water_volume_setting_3
     help: "Bath hot water volume setting 3"
-    size: 1
+    size: 2
     scale: 1
     type: gauge
   - epc: 0xef

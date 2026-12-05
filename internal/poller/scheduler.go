@@ -79,46 +79,10 @@ func (s *Scheduler) Start(ctx context.Context, cfg *config.Config, deviceSpecs m
 			defer wg.Done()
 			defer pollerLog.RecoverPanic("device init for " + ip)
 
-			type discoveredDevice struct {
-				dev           config.Device
-				activeEOJ     [3]byte
-				activeMetrics []specs.MetricSpec
-				activeSpec    *specs.DeviceSpec
-			}
-			var discovered []discoveredDevice
-			var pairs []deviceWithEOJ
-
-			// Phase 1: Sequential discovery for all devices on this host IP
-			for _, dev := range devices {
-				if ctx.Err() != nil {
-					return
-				}
-				spec := deviceSpecs[dev.Class]
-				if spec == nil {
-					continue
-				}
-				discCtx := echonet.ContextWithCaller(ctx, dev.Name+":discovery")
-				activeEOJ, activeMetrics, activeSpec := s.discoverDeviceState(discCtx, client, probeClient, dev, spec, deviceSpecs, &hostEOJCache, cfg.NotificationsEnabled)
-				if len(activeMetrics) == 0 {
-					continue
-				}
-				pairs = append(pairs, deviceWithEOJ{dev: dev, eoj: activeEOJ})
-				discovered = append(discovered, discoveredDevice{
-					dev:           dev,
-					activeEOJ:     activeEOJ,
-					activeMetrics: activeMetrics,
-					activeSpec:    activeSpec,
-				})
-			}
-
-			// Phase 2: Launch periodic scrapers only after all devices on this host completed discovery
-			if ctx.Err() != nil {
+			pairs, ok := s.initAndScheduleHost(ctx, client, probeClient, devices, deviceSpecs, &hostEOJCache, cfg.NotificationsEnabled)
+			if !ok {
 				return
 			}
-			for devIdx, d := range discovered {
-				s.scheduleDeviceScrapers(ctx, client, d.dev, d.activeEOJ, d.activeMetrics, d.activeSpec, devIdx)
-			}
-
 			hostDevicePairsMu.Lock()
 			hostDevicePairs[ip] = pairs
 			hostDevicePairsMu.Unlock()
@@ -132,6 +96,49 @@ func (s *Scheduler) Start(ctx context.Context, cfg *config.Config, deviceSpecs m
 	for _, pairs := range hostDevicePairs {
 		go s.runDeviceInfoRefresher(ctx, pairs)
 	}
+}
+
+func (s *Scheduler) initAndScheduleHost(ctx context.Context, client, probeClient *echonet.Client, devices []config.Device, deviceSpecs map[string]*specs.DeviceSpec, hostEOJCache *sync.Map, notificationsEnabled bool) ([]deviceWithEOJ, bool) {
+	type discoveredDevice struct {
+		dev           config.Device
+		activeEOJ     [3]byte
+		activeMetrics []specs.MetricSpec
+		activeSpec    *specs.DeviceSpec
+	}
+	var discovered []discoveredDevice
+	var pairs []deviceWithEOJ
+
+	// Phase 1: Sequential discovery for all devices on this host IP
+	for _, dev := range devices {
+		if ctx.Err() != nil {
+			return nil, false
+		}
+		spec := deviceSpecs[dev.Class]
+		if spec == nil {
+			continue
+		}
+		discCtx := echonet.ContextWithCaller(ctx, dev.Name+":discovery")
+		activeEOJ, activeMetrics, activeSpec := s.discoverDeviceState(discCtx, client, probeClient, dev, spec, deviceSpecs, hostEOJCache, notificationsEnabled)
+		if len(activeMetrics) == 0 {
+			continue
+		}
+		pairs = append(pairs, deviceWithEOJ{dev: dev, eoj: activeEOJ})
+		discovered = append(discovered, discoveredDevice{
+			dev:           dev,
+			activeEOJ:     activeEOJ,
+			activeMetrics: activeMetrics,
+			activeSpec:    activeSpec,
+		})
+	}
+
+	// Phase 2: Launch periodic scrapers only after all devices on this host completed discovery
+	if ctx.Err() != nil {
+		return nil, false
+	}
+	for devIdx, d := range discovered {
+		s.scheduleDeviceScrapers(ctx, client, d.dev, d.activeEOJ, d.activeMetrics, d.activeSpec, devIdx)
+	}
+	return pairs, true
 }
 
 func (s *Scheduler) discoverDeviceState(ctx context.Context, client, probeClient *echonet.Client, dev config.Device, defaultSpec *specs.DeviceSpec, deviceSpecs map[string]*specs.DeviceSpec, hostEOJCache *sync.Map, notificationsEnabled bool) ([3]byte, []specs.MetricSpec, *specs.DeviceSpec) {
@@ -202,11 +209,38 @@ func (s *Scheduler) discoverDeviceState(ctx context.Context, client, probeClient
 		pollerLog.Errorf("device %s (%s): no readable configured EPCs after GETMAP filter, skipping", dev.Name, dev.IP)
 		return activeEOJ, nil, spec
 	}
+	activeMetrics = resolveDeviceMetricsIntervals(dev, activeMetrics, spec.DefaultScrapeInterval)
 	c.SetDeviceSpecs(dev, activeMetrics)
 	c.SetDeviceClimate(dev, spec.Climate)
 	c.SetDeviceLight(dev, spec.Light)
 
 	return activeEOJ, activeMetrics, spec
+}
+
+// resolveDeviceMetricsIntervals applies a device-level scrape_interval override
+// to metrics that did not specify an explicit per-metric interval, returning a
+// fresh slice so shared DeviceSpec.Metrics are never mutated.
+func resolveDeviceMetricsIntervals(dev config.Device, metrics []specs.MetricSpec, specDefault time.Duration) []specs.MetricSpec {
+	devDefault := specDefault
+	if devDefault <= 0 {
+		devDefault = time.Minute
+	}
+	if dev.ScrapeInterval != "" {
+		d, err := time.ParseDuration(dev.ScrapeInterval)
+		if err != nil || d <= 0 {
+			pollerLog.Warnf("device %s invalid scrape_interval %q: %v", dev.Name, dev.ScrapeInterval, err)
+		} else {
+			devDefault = d
+		}
+	}
+	out := make([]specs.MetricSpec, len(metrics))
+	copy(out, metrics)
+	for i := range out {
+		if !out[i].ExplicitScrapeInterval || out[i].ScrapeInterval <= 0 {
+			out[i].ScrapeInterval = devDefault
+		}
+	}
+	return out
 }
 
 // scheduleDeviceScrapers groups metrics by scrape interval and launches a poller per group.
@@ -215,10 +249,7 @@ func (s *Scheduler) discoverDeviceState(ctx context.Context, client, probeClient
 func (s *Scheduler) scheduleDeviceScrapers(ctx context.Context, client *echonet.Client, dev config.Device, activeEOJ [3]byte, activeMetrics []specs.MetricSpec, spec *specs.DeviceSpec, devIndex int) {
 	devDefaultInterval := spec.DefaultScrapeInterval
 	if dev.ScrapeInterval != "" {
-		d, err := time.ParseDuration(dev.ScrapeInterval)
-		if err != nil {
-			pollerLog.Warnf("device %s invalid scrape_interval %q: %v", dev.Name, dev.ScrapeInterval, err)
-		} else if d > 0 {
+		if d, err := time.ParseDuration(dev.ScrapeInterval); err == nil && d > 0 {
 			devDefaultInterval = d
 		}
 	}
@@ -454,42 +485,13 @@ func (s *Scheduler) runScraper(ctx context.Context, client *echonet.Client, dev 
 }
 
 func (s *Scheduler) scrapeOnce(ctx context.Context, client *echonet.Client, dev config.Device, eoj [3]byte, metrics []specs.MetricSpec, groupID string, interval time.Duration) {
-	freshness := interval * 2
-	seen := make(map[byte]struct{}, len(metrics))
-	skippedEPCs := make(map[byte]struct{})
-	epcs := make([]byte, 0, len(metrics))
-	var skipped []byte
-	for _, m := range metrics {
-		if _, dup := seen[m.EPC]; !dup {
-			if s.cache.ShouldSkipPoll(dev, m.EPC, freshness) {
-				skipped = append(skipped, m.EPC)
-				skippedEPCs[m.EPC] = struct{}{}
-				seen[m.EPC] = struct{}{}
-				continue
-			}
-			epcs = append(epcs, m.EPC)
-			seen[m.EPC] = struct{}{}
-		}
-		if m.MultiplierEPC != 0 {
-			if _, dup := seen[m.MultiplierEPC]; !dup {
-				epcs = append(epcs, m.MultiplierEPC)
-				seen[m.MultiplierEPC] = struct{}{}
-			}
-		}
-	}
+	epcs, polledMetrics, skipped := s.pollRequest(dev, metrics, interval*2)
 	if len(skipped) > 0 {
 		pollerLog.Debugf("device %s (%s) group %s: skipping %d EPCs recently pushed via INF: %s",
 			dev.Name, dev.IP, groupID, len(skipped), echonet.FormatEPCList(skipped))
 	}
 	if len(epcs) == 0 {
 		return
-	}
-	// Build the subset of metric specs that were actually requested (not skipped).
-	polledMetrics := make([]specs.MetricSpec, 0, len(metrics))
-	for _, m := range metrics {
-		if _, wasSkipped := skippedEPCs[m.EPC]; !wasSkipped {
-			polledMetrics = append(polledMetrics, m)
-		}
 	}
 	start := time.Now()
 	props, err := client.GetProps(ctx, dev.IP, eoj, epcs)
@@ -518,4 +520,32 @@ func missingMetricNames(metrics []specs.MetricSpec, out map[string]echonet.Metri
 		}
 	}
 	return missing
+}
+
+func (s *Scheduler) pollRequest(dev config.Device, metrics []specs.MetricSpec, freshness time.Duration) (epcs []byte, polled []specs.MetricSpec, skipped []byte) {
+	requested := make(map[byte]bool)
+	skip := make(map[byte]bool)
+	request := func(epc byte) {
+		if !requested[epc] {
+			epcs = append(epcs, epc)
+			requested[epc] = true
+		}
+	}
+	for _, m := range metrics {
+		if _, seen := skip[m.EPC]; !seen {
+			skip[m.EPC] = s.cache.ShouldSkipPoll(dev, m.EPC, freshness)
+			if skip[m.EPC] {
+				skipped = append(skipped, m.EPC)
+			}
+		}
+		if skip[m.EPC] {
+			continue
+		}
+		polled = append(polled, m)
+		request(m.EPC)
+		if m.MultiplierEPC != 0 {
+			request(m.MultiplierEPC)
+		}
+	}
+	return epcs, polled, skipped
 }

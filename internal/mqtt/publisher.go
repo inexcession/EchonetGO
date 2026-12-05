@@ -33,22 +33,26 @@ type Publisher struct {
 	topicPrefix     string
 	discoveryPrefix string
 	swVersion       string
+	broker          string
 
-	mu        sync.Mutex
-	published map[string]string // tracks device name -> "manufacturer|model" published
-	infoSkips map[string]int    // tracks discovery skips while waiting for device info
+	connectGen        uint64
+	mu                sync.Mutex
+	published         map[string]string              // tracks device name -> "manufacturer|model|w:N" published
+	publishedWritable map[string]map[string]struct{} // tracks device name -> writable metric names published
+	infoSkips         map[string]int                 // tracks discovery skips while waiting for device info
 
 	muConnect          sync.Mutex
 	onConnectCallbacks []func(pahomqtt.Client)
 
 	// Async publish pipeline: updates are coalesced per device and drained by a
 	// single worker, so a slow broker never stalls the scrape/INF/command path.
-	publishFn func(poller.DeviceState)      // defaults to PublishDeviceState; overridable in tests
-	pubMu     sync.Mutex                    // guards pending
-	pending   map[string]poller.DeviceState // dev.Name -> latest state awaiting publish
-	wake      chan struct{}                 // cap 1: non-blocking signal to the worker
-	stop      chan struct{}                 // closed on Disconnect to stop the worker
-	done      chan struct{}                 // closed when the worker goroutine exits
+	publishFn  func(poller.DeviceState)      // defaults to PublishDeviceState; overridable in tests
+	pubMu      sync.Mutex                    // guards pending and lastStates
+	pending    map[string]poller.DeviceState // dev.Name -> latest state awaiting publish
+	lastStates map[string]poller.DeviceState // dev.Name -> last known state for reconnect replay
+	wake       chan struct{}                 // cap 1: non-blocking signal to the worker
+	stop       chan struct{}                 // closed on Disconnect to stop the worker
+	done       chan struct{}                 // closed when the worker goroutine exits
 }
 
 // NewPublisher creates a connected MQTT publisher. Returns nil if broker is empty.
@@ -56,51 +60,27 @@ func NewPublisher(cfg config.MQTTConfig, swVersion string) (*Publisher, error) {
 	if cfg.Broker == "" {
 		return nil, nil
 	}
+	cfg.TopicPrefix = normalizePrefix(cfg.TopicPrefix, "echonetgo")
+	cfg.DiscoveryPrefix = normalizePrefix(cfg.DiscoveryPrefix, "homeassistant")
+
 	pub := &Publisher{
-		topicPrefix:     cfg.TopicPrefix,
-		discoveryPrefix: cfg.DiscoveryPrefix,
-		swVersion:       swVersion,
-		published:       make(map[string]string),
-		infoSkips:       make(map[string]int),
-		pending:         make(map[string]poller.DeviceState),
-		wake:            make(chan struct{}, 1),
-		stop:            make(chan struct{}),
-		done:            make(chan struct{}),
+		topicPrefix:       cfg.TopicPrefix,
+		discoveryPrefix:   cfg.DiscoveryPrefix,
+		swVersion:         swVersion,
+		broker:            cfg.Broker,
+		published:         make(map[string]string),
+		publishedWritable: make(map[string]map[string]struct{}),
+		infoSkips:         make(map[string]int),
+		pending:           make(map[string]poller.DeviceState),
+		lastStates:        make(map[string]poller.DeviceState),
+		wake:              make(chan struct{}, 1),
+		stop:              make(chan struct{}),
+		done:              make(chan struct{}),
 	}
 	pub.publishFn = pub.PublishDeviceState
 	go pub.publishWorker()
 
-	opts := pahomqtt.NewClientOptions().
-		AddBroker(cfg.Broker).
-		SetClientID("echonetgo").
-		SetKeepAlive(60 * time.Second).
-		SetAutoReconnect(true).
-		SetConnectRetry(true).
-		SetConnectRetryInterval(10 * time.Second).
-		SetCleanSession(true).
-		SetConnectionLostHandler(func(_ pahomqtt.Client, err error) {
-			mqttLog.Warnf("connection lost: %v", err)
-		}).
-		SetOnConnectHandler(func(c pahomqtt.Client) {
-			mqttLog.Infof("connected to %s", cfg.Broker)
-			// (Re)publish the bridge device on every connect so HA discovery
-			// survives broker restarts and a deferred first connection. Run in a
-			// goroutine to avoid blocking paho's connection routine on publish
-			// acks. Retained publishes make this idempotent.
-			go pub.publishBridgeDevice()
-			pub.muConnect.Lock()
-			callbacks := append([]func(pahomqtt.Client){}, pub.onConnectCallbacks...)
-			pub.muConnect.Unlock()
-			for _, cb := range callbacks {
-				go cb(c)
-			}
-		})
-	if cfg.Username != "" {
-		opts.SetUsername(cfg.Username)
-	}
-	if cfg.Password != "" {
-		opts.SetPassword(cfg.Password)
-	}
+	opts := buildClientOptions(cfg, pub.handleConnect)
 
 	client := pahomqtt.NewClient(opts)
 	pub.client = client
@@ -117,6 +97,78 @@ func NewPublisher(cfg config.MQTTConfig, swVersion string) (*Publisher, error) {
 		mqttLog.Warnf("mqtt connect to %s failed: %v; continuing with background retry", cfg.Broker, err)
 	}
 	return pub, nil
+}
+
+// normalizePrefix strips trailing slashes and falls back to def when empty.
+func normalizePrefix(prefix, def string) string {
+	p := strings.TrimRight(prefix, "/")
+	if p == "" {
+		return def
+	}
+	return p
+}
+
+func buildClientOptions(cfg config.MQTTConfig, onConnect func(pahomqtt.Client)) *pahomqtt.ClientOptions {
+	topicPrefix := normalizePrefix(cfg.TopicPrefix, "echonetgo")
+	opts := pahomqtt.NewClientOptions().
+		AddBroker(cfg.Broker).
+		SetClientID("echonetgo").
+		SetKeepAlive(60*time.Second).
+		SetAutoReconnect(true).
+		SetConnectRetry(true).
+		SetConnectRetryInterval(10*time.Second).
+		SetCleanSession(true).
+		SetWill(topicPrefix+"/bridge/availability", "offline", qos, true).
+		SetConnectionLostHandler(func(_ pahomqtt.Client, err error) {
+			mqttLog.Warnf("connection lost: %v", err)
+		}).
+		SetOnConnectHandler(onConnect)
+	if cfg.Username != "" {
+		opts.SetUsername(cfg.Username)
+	}
+	if cfg.Password != "" {
+		opts.SetPassword(cfg.Password)
+	}
+	return opts
+}
+
+func (p *Publisher) handleConnect(c pahomqtt.Client) {
+	mqttLog.Infof("connected to %s", p.broker)
+	p.resetDiscovery()
+	// (Re)publish the bridge device on every connect so HA discovery
+	// survives broker restarts and a deferred first connection. Run in a
+	// goroutine to avoid blocking paho's connection routine on publish
+	// acks. Retained publishes make this idempotent.
+	go p.publishBridgeDevice()
+	p.requeueLastStates()
+	p.muConnect.Lock()
+	callbacks := append([]func(pahomqtt.Client){}, p.onConnectCallbacks...)
+	p.muConnect.Unlock()
+	for _, cb := range callbacks {
+		go cb(c)
+	}
+}
+
+func (p *Publisher) resetDiscovery() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.connectGen++
+	p.published = make(map[string]string)
+	p.publishedWritable = make(map[string]map[string]struct{})
+}
+
+func (p *Publisher) requeueLastStates() {
+	p.pubMu.Lock()
+	if p.pending == nil {
+		p.pending = make(map[string]poller.DeviceState)
+	}
+	for name, st := range p.lastStates {
+		if _, queued := p.pending[name]; !queued {
+			p.pending[name] = st
+		}
+	}
+	p.pubMu.Unlock()
+	p.signalWorker()
 }
 
 // RegisterOnConnect registers a callback to be run whenever the client connects or reconnects.
@@ -144,10 +196,12 @@ func (p *Publisher) Disconnect() {
 	case <-time.After(publishTimeout):
 		mqttLog.Warnf("publish worker did not drain within %s", publishTimeout)
 	}
-	topic := fmt.Sprintf("%s/bridge/availability", p.topicPrefix)
-	token := p.client.Publish(topic, qos, true, "offline")
-	token.WaitTimeout(publishTimeout)
-	p.client.Disconnect(1000)
+	if p.client != nil {
+		topic := fmt.Sprintf("%s/bridge/availability", p.topicPrefix)
+		token := p.client.Publish(topic, qos, true, "offline")
+		token.WaitTimeout(publishTimeout)
+		p.client.Disconnect(1000)
+	}
 	mqttLog.Infof("disconnected")
 }
 
@@ -155,8 +209,19 @@ func (p *Publisher) Disconnect() {
 // without blocking on broker I/O. Registered as the cache onUpdate callback.
 func (p *Publisher) EnqueueDeviceState(st poller.DeviceState) {
 	p.pubMu.Lock()
+	if p.pending == nil {
+		p.pending = make(map[string]poller.DeviceState)
+	}
+	if p.lastStates == nil {
+		p.lastStates = make(map[string]poller.DeviceState)
+	}
 	p.pending[st.Device.Name] = st // coalesce: latest state wins
+	p.lastStates[st.Device.Name] = st
 	p.pubMu.Unlock()
+	p.signalWorker()
+}
+
+func (p *Publisher) signalWorker() {
 	select {
 	case p.wake <- struct{}{}:
 	default: // worker already signaled
@@ -223,53 +288,46 @@ func (p *Publisher) PublishDeviceState(st poller.DeviceState) {
 	}
 }
 
+func metricForEPC(metricSpecs []specs.MetricSpec, metrics map[string]echonet.MetricValue, epc byte) (echonet.MetricValue, bool) {
+	name := specs.MetricNameForEPC(metricSpecs, epc)
+	if name == "" {
+		return echonet.MetricValue{}, false
+	}
+	mv, ok := metrics[name]
+	return mv, ok
+}
+
+func resolveClimateMode(devName string, metrics map[string]echonet.MetricValue, metricSpecs []specs.MetricSpec, cl *specs.ClimateSpec) string {
+	if mv, ok := metricForEPC(metricSpecs, metrics, 0x80); ok && int(mv.Value) == 0x31 {
+		return "off"
+	}
+	mv, ok := metricForEPC(metricSpecs, metrics, cl.ModeEPC)
+	if !ok {
+		return ""
+	}
+	raw := int(mv.Value)
+	for label, v := range cl.Modes {
+		if v != nil && *v == raw {
+			return label
+		}
+	}
+	mqttLog.Debugf("device %s: operation_mode raw 0x%02x not in climate modes; leaving mode unpublished", devName, raw)
+	return ""
+}
+
 func (p *Publisher) publishClimateState(dev config.Device, metrics map[string]echonet.MetricValue, metricSpecs []specs.MetricSpec, cl *specs.ClimateSpec) {
 	base := fmt.Sprintf("%s/%s/climate", p.topicPrefix, dev.Name)
-	modeName := specs.MetricNameForEPC(metricSpecs, cl.ModeEPC)
-	tempName := specs.MetricNameForEPC(metricSpecs, cl.TemperatureEPC)
-	currentName := specs.MetricNameForEPC(metricSpecs, cl.CurrentTemperatureEPC)
-	fanName := specs.MetricNameForEPC(metricSpecs, cl.FanModeEPC)
-
-	operationStatusName := specs.MetricNameForEPC(metricSpecs, 0x80)
-	var modeStr string
-	if operationStatusName != "" {
-		if mv, ok := metrics[operationStatusName]; ok {
-			if int(mv.Value) == 0x31 {
-				modeStr = "off"
-			}
-		}
-	}
-	if modeStr != "off" && modeName != "" {
-		if mv, ok := metrics[modeName]; ok {
-			raw := int(mv.Value)
-			for label, v := range cl.Modes {
-				if v != nil && *v == raw {
-					modeStr = label
-					break
-				}
-			}
-			if modeStr == "" {
-				mqttLog.Debugf("device %s: operation_mode raw 0x%02x not in climate modes; leaving mode unpublished", dev.Name, raw)
-			}
-		}
-	}
-	if modeStr != "" {
+	if modeStr := resolveClimateMode(dev.Name, metrics, metricSpecs, cl); modeStr != "" {
 		p.client.Publish(base+"/mode/state", qos, false, modeStr)
 	}
-	if tempName != "" {
-		if mv, ok := metrics[tempName]; ok {
-			p.client.Publish(base+"/temperature/state", qos, false, fmt.Sprintf("%.0f", mv.Value))
-		}
+	if mv, ok := metricForEPC(metricSpecs, metrics, cl.TemperatureEPC); ok {
+		p.client.Publish(base+"/temperature/state", qos, false, fmt.Sprintf("%.0f", mv.Value))
 	}
-	if currentName != "" {
-		if mv, ok := metrics[currentName]; ok {
-			p.client.Publish(base+"/current_temperature", qos, false, fmt.Sprintf("%.0f", mv.Value))
-		}
+	if mv, ok := metricForEPC(metricSpecs, metrics, cl.CurrentTemperatureEPC); ok {
+		p.client.Publish(base+"/current_temperature", qos, false, fmt.Sprintf("%.0f", mv.Value))
 	}
-	if fanName != "" && cl.FanModeEPC != 0 {
-		if mv, ok := metrics[fanName]; ok && mv.EnumLabel != "" {
-			p.client.Publish(base+"/fan_mode/state", qos, false, mv.EnumLabel)
-		}
+	if mv, ok := metricForEPC(metricSpecs, metrics, cl.FanModeEPC); ok && mv.EnumLabel != "" {
+		p.client.Publish(base+"/fan_mode/state", qos, false, mv.EnumLabel)
 	}
 }
 
@@ -277,44 +335,35 @@ func (p *Publisher) publishLightState(dev config.Device, metrics map[string]echo
 	base := fmt.Sprintf("%s/%s/light", p.topicPrefix, dev.Name)
 
 	// Power state from operation_status (0x80).
-	opName := specs.MetricNameForEPC(metricSpecs, 0x80)
-	if opName != "" {
-		if mv, ok := metrics[opName]; ok {
-			if int(mv.Value) == 0x30 {
-				p.client.Publish(base+"/power/state", qos, false, "ON")
-			} else {
-				p.client.Publish(base+"/power/state", qos, false, "OFF")
-			}
+	if mv, ok := metricForEPC(metricSpecs, metrics, 0x80); ok {
+		power := "OFF"
+		if int(mv.Value) == 0x30 {
+			power = "ON"
 		}
+		p.client.Publish(base+"/power/state", qos, false, power)
 	}
 
 	// Brightness state.
-	if lt.BrightnessEPC != 0 {
-		brightnessName := specs.MetricNameForEPC(metricSpecs, lt.BrightnessEPC)
-		if brightnessName != "" {
-			if mv, ok := metrics[brightnessName]; ok {
-				p.client.Publish(base+"/brightness/state", qos, false, fmt.Sprintf("%.0f", mv.Value))
-			}
-		}
+	if mv, ok := metricForEPC(metricSpecs, metrics, lt.BrightnessEPC); ok {
+		p.client.Publish(base+"/brightness/state", qos, false, fmt.Sprintf("%.0f", mv.Value))
 	}
 
 	// Effect state from color setting or scene.
-	if lt.ColorSettingEPC != 0 {
-		colorName := specs.MetricNameForEPC(metricSpecs, lt.ColorSettingEPC)
-		if colorName != "" {
-			if mv, ok := metrics[colorName]; ok && mv.EnumLabel != "" {
-				// Only publish if the label is in our color_settings map.
-				if _, inSettings := lt.ColorSettings[mv.EnumLabel]; inSettings {
-					p.client.Publish(base+"/effect/state", qos, false, mv.EnumLabel)
-				}
+	p.publishLightEffect(base, metrics, metricSpecs, lt)
+}
+
+func (p *Publisher) publishLightEffect(base string, metrics map[string]echonet.MetricValue, metricSpecs []specs.MetricSpec, lt *specs.LightSpec) {
+	switch {
+	case lt.ColorSettingEPC != 0:
+		if mv, ok := metricForEPC(metricSpecs, metrics, lt.ColorSettingEPC); ok && mv.EnumLabel != "" {
+			// Only publish if the label is in our color_settings map.
+			if _, inSettings := lt.ColorSettings[mv.EnumLabel]; inSettings {
+				p.client.Publish(base+"/effect/state", qos, false, mv.EnumLabel)
 			}
 		}
-	} else if lt.SceneEPC != 0 {
-		sceneName := specs.MetricNameForEPC(metricSpecs, lt.SceneEPC)
-		if sceneName != "" {
-			if mv, ok := metrics[sceneName]; ok && mv.Value >= 1 {
-				p.client.Publish(base+"/effect/state", qos, false, fmt.Sprintf("scene_%.0f", mv.Value))
-			}
+	case lt.SceneEPC != 0:
+		if mv, ok := metricForEPC(metricSpecs, metrics, lt.SceneEPC); ok && mv.Value >= 1 {
+			p.client.Publish(base+"/effect/state", qos, false, fmt.Sprintf("scene_%.0f", mv.Value))
 		}
 	}
 }
@@ -346,7 +395,8 @@ func (p *Publisher) publishWritableState(dev config.Device, metrics map[string]e
 		var payload string
 		switch entityType {
 		case "switch":
-			if mv.EnumLabel != "" {
+			switch {
+			case mv.EnumLabel != "":
 				switch strings.ToLower(mv.EnumLabel) {
 				case "on":
 					payload = "ON"
@@ -355,9 +405,9 @@ func (p *Publisher) publishWritableState(dev config.Device, metrics map[string]e
 				default:
 					payload = mv.EnumLabel
 				}
-			} else if mv.Value != 0 {
+			case mv.Value != 0:
 				payload = "ON"
-			} else {
+			default:
 				payload = "OFF"
 			}
 		case "select":

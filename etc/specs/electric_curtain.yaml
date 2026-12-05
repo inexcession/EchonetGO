@@ -1,12 +1,13 @@
-# Auto-generated from pychonet class ElectricCurtain.
+# Electrically operated curtain - ECHONET Object 0x026201
+# Property names aligned with ECHONET Lite MRA v1.4.0 opening/cover device definitions (0x0260/0x0263).
 eoj: [0x02, 0x62, 0x01]
 description: "Electrically operated curtain"
 default_scrape_interval: 1m
 
 metrics:
   - epc: 0x80
-    name: epc_80
-    help: "EPC 0x80"
+    name: operation_status
+    help: "Operation status"
     size: 1
     scale: 1
     type: gauge
@@ -14,8 +15,8 @@ metrics:
       0x30: on
       0x31: off
   - epc: 0xc2
-    name: epc_c2
-    help: "EPC 0xC2"
+    name: wind_detection_status
+    help: "Wind detection status"
     size: 1
     scale: 1
     type: gauge
@@ -23,8 +24,8 @@ metrics:
       0x41: yes
       0x42: no
   - epc: 0xc3
-    name: epc_c3
-    help: "EPC 0xC3"
+    name: sunlight_detection_status
+    help: "Sunlight detection status"
     size: 1
     scale: 1
     type: gauge
@@ -32,8 +33,8 @@ metrics:
       0x41: yes
       0x42: no
   - epc: 0xd0
-    name: epc_d0
-    help: "EPC 0xD0"
+    name: opening_speed_setting
+    help: "Opening speed setting"
     size: 1
     scale: 1
     type: gauge
@@ -42,8 +43,8 @@ metrics:
       0x42: medium
       0x43: high
   - epc: 0xd1
-    name: epc_d1
-    help: "EPC 0xD1"
+    name: closing_speed_setting
+    help: "Closing speed setting"
     size: 1
     scale: 1
     type: gauge
@@ -52,14 +53,14 @@ metrics:
       0x42: medium
       0x43: high
   - epc: 0xd2
-    name: epc_d2
-    help: "EPC 0xD2"
+    name: operation_time
+    help: "Operation time"
     size: 1
     scale: 1
     type: gauge
   - epc: 0xd4
-    name: epc_d4
-    help: "EPC 0xD4"
+    name: automatic_operation_setting
+    help: "Automatic operation setting"
     size: 1
     scale: 1
     type: gauge
@@ -67,8 +68,8 @@ metrics:
       0x41: on
       0x42: off
   - epc: 0xe0
-    name: epc_e0
-    help: "EPC 0xE0"
+    name: open_close_operation_setting
+    help: "Open/close operation setting"
     size: 1
     scale: 1
     type: gauge
@@ -78,20 +79,20 @@ metrics:
       0x42: closed
       0x43: stop
   - epc: 0xe1
-    name: epc_e1
-    help: "EPC 0xE1"
+    name: degree_of_opening_setting
+    help: "Degree-of-opening setting"
     size: 1
     scale: 1
     type: gauge
   - epc: 0xe2
-    name: epc_e2
-    help: "EPC 0xE2"
+    name: blind_angle_setting
+    help: "Blind angle setting"
     size: 1
     scale: 1
     type: gauge
   - epc: 0xe3
-    name: epc_e3
-    help: "EPC 0xE3"
+    name: opening_closing_speed_setting
+    help: "Opening/closing speed setting"
     size: 1
     scale: 1
     type: gauge
@@ -100,8 +101,8 @@ metrics:
       0x42: medium
       0x43: high
   - epc: 0xe5
-    name: epc_e5
-    help: "EPC 0xE5"
+    name: electric_lock_setting
+    help: "Electric lock setting"
     size: 1
     scale: 1
     type: gauge
@@ -109,8 +110,8 @@ metrics:
       0x41: locked
       0x42: unlocked
   - epc: 0xe8
-    name: epc_e8
-    help: "EPC 0xE8"
+    name: remote_operation_setting_status
+    help: "Remote operation setting status"
     size: 1
     scale: 1
     type: gauge
@@ -118,8 +119,8 @@ metrics:
       0x41: on
       0x42: off
   - epc: 0xe9
-    name: epc_e9
-    help: "EPC 0xE9"
+    name: selective_degree_of_opening_setting
+    help: "Selective degree-of-opening setting"
     size: 1
     scale: 1
     type: gauge
@@ -139,8 +140,8 @@ metrics:
       0x4d: user_setting_9
       0x4e: user_setting_10
   - epc: 0xea
-    name: epc_ea
-    help: "EPC 0xEA"
+    name: open_closed_status
+    help: "Open/closed status"
     size: 1
     scale: 1
     type: gauge
@@ -152,8 +153,8 @@ metrics:
       0x44: closing
       0x45: stop
   - epc: 0xee
-    name: epc_ee
-    help: "EPC 0xEE"
+    name: one_time_opening_speed_setting
+    help: "One-time opening speed setting"
     size: 1
     scale: 1
     type: gauge
@@ -161,9 +162,10 @@ metrics:
       0x41: low
       0x42: medium
       0x43: high
+      0x44: none
   - epc: 0xef
-    name: epc_ef
-    help: "EPC 0xEF"
+    name: one_time_closing_speed_setting
+    help: "One-time closing speed setting"
     size: 1
     scale: 1
     type: gauge
@@ -171,3 +173,4 @@ metrics:
       0x41: low
       0x42: medium
       0x43: high
+      0x44: none
