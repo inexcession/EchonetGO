@@ -1,6 +1,6 @@
-# Odor sensor - ECHONET Object 0x001D01
-# Sizes verified against pychonet OdorSensor.py and ECHONET Lite Appendix.
-eoj: [0x00, 0x1d, 0x01]
+# Odor sensor - ECHONET Object 0x002001
+# Sizes verified against ECHONET Lite Appendix (class 0x0020).
+eoj: [0x00, 0x20, 0x01]
 description: "Odor sensor"
 default_scrape_interval: 1m
 
@@ -41,7 +41,7 @@ metrics:
   - epc: 0xe0
     name: measured_value_of_odor_level
     help: "Measured value of odor level"
-    size: 2
+    size: 1
     scale: 1
     type: gauge
     ha_state_class: measurement

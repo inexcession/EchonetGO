@@ -1,5 +1,5 @@
 # VOC sensor - ECHONET Object 0x001D01
-# Sizes verified against pychonet VO2Sensor.py and ECHONET Lite Appendix (class 0x001D).
+# Verified against ECHONET Lite MRA v1.4.0 (0x001D.json).
 eoj: [0x00, 0x1d, 0x01]
 description: "VOC sensor"
 default_scrape_interval: 1m
@@ -40,8 +40,10 @@ metrics:
       0x42: not_found
   - epc: 0xe0
     name: measured_value_of_voc_concentration
-    help: "Measured value of VOC concentration"
+    help: "Measured value of VOC concentration (ppm)"
     size: 2
     scale: 1
     type: gauge
+    ha_device_class: volatile_organic_compounds_parts
     ha_state_class: measurement
+    ha_unit: "ppm"

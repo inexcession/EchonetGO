@@ -721,9 +721,7 @@ func TestLoad_NoUnexpectedAutoSize(t *testing.T) {
 		specName string
 		epc      byte
 	}
-	allowed := map[autoSizeKey]bool{
-		{"electric_energy_sensor", 0xE4}: true, // 48×4B composite read-only measurement log
-	}
+	allowed := map[autoSizeKey]bool{}
 
 	var violations []string
 	for name, spec := range specs {

@@ -13,24 +13,6 @@ metrics:
     enum:
       0x30: on
       0x31: off
-  - epc: 0xc2
-    name: epc_c2
-    help: "EPC 0xC2"
-    size: 1
-    scale: 1
-    type: gauge
-    enum:
-      0x41: yes
-      0x42: no
-  - epc: 0xc3
-    name: epc_c3
-    help: "EPC 0xC3"
-    size: 1
-    scale: 1
-    type: gauge
-    enum:
-      0x41: yes
-      0x42: no
   - epc: 0xd0
     name: opening_speed_setting
     help: "Opening speed setting"
@@ -57,15 +39,6 @@ metrics:
     size: 1
     scale: 1
     type: gauge
-  - epc: 0xd4
-    name: epc_d4
-    help: "EPC 0xD4"
-    size: 1
-    scale: 1
-    type: gauge
-    enum:
-      0x41: on
-      0x42: off
   - epc: 0xe0
     name: open_close_operation_setting
     help: "Open/close operation setting"
@@ -90,8 +63,8 @@ metrics:
     scale: 1
     type: gauge
   - epc: 0xe3
-    name: opening_closing
-    help: "Opening/closing"
+    name: opening_closing_speed_setting
+    help: "Opening/closing speed setting"
     size: 1
     scale: 1
     type: gauge
