@@ -86,8 +86,8 @@ By default, air conditioners show fan speeds as `level_1`, `level_2`, etc. You c
 
 1. **Identify your device's Manufacturer ID:** Check the EchonetGO startup logs for `mfg="..." [000006]`. The 6-digit hex code is the manufacturer ID.
 2. **Discover your levels:** Watch Home Assistant state while changing fan speed with your physical remote to see which `level_X` maps to each speed.
-3. **Create an override file:** Create `home_ac_{mfg}.yaml` (e.g. `home_ac_000006.yaml`) in your `specs/` directory, starting from `home_ac.yaml` (manufacturer overrides replace the base class spec).
-4. **Define the mapping:** Map the levels in `enum` and set the UI order in `climate.fan_modes`:
+3. **Create an override file:** Copy the entire generic `home_ac.yaml` into a new file named `home_ac_{mfg}.yaml` (e.g. `home_ac_000006.yaml`) in your `specs/` directory (**do not** create a partial snippet, because manufacturer overrides replace the base class spec completely).
+4. **Update the mapping:** In that copied file, map the levels in `enum` and set the UI order in `climate.fan_modes`, for example:
 
 ```yaml
 metrics:
