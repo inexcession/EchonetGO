@@ -60,12 +60,28 @@ const commandTimeout = 5 * time.Second
 
 // NewCommander creates a Commander. Call Run to subscribe and process commands.
 func NewCommander(client *echonet.Client, cache *poller.Cache, cfg *config.Config, topicPrefix string) *Commander {
+	topicPrefix = strings.TrimRight(topicPrefix, "/")
+	if topicPrefix == "" {
+		topicPrefix = "echonetgo"
+	}
 	return &Commander{
 		client:      client,
 		cache:       cache,
 		cfg:         cfg,
 		topicPrefix: topicPrefix,
 	}
+}
+
+func (c *Commander) splitTopicAfterPrefix(topic string) ([]string, bool) {
+	prefix := strings.TrimRight(c.topicPrefix, "/")
+	if prefix == "" {
+		prefix = "echonetgo"
+	}
+	rest, ok := strings.CutPrefix(topic, prefix+"/")
+	if !ok || rest == "" {
+		return nil, false
+	}
+	return strings.Split(rest, "/"), true
 }
 
 // SetReconciler configures an optional capability reconciler to heal missing maps on demand.
@@ -76,6 +92,7 @@ func (c *Commander) SetReconciler(r CapabilityReconciler) {
 // Run subscribes to command topics and blocks until ctx is cancelled.
 // If readyFunc is non-nil, it is called once all subscriptions have succeeded.
 func (c *Commander) Run(ctx context.Context, mqttPub *Publisher, readyFunc func()) {
+	c.topicPrefix = strings.TrimRight(c.topicPrefix, "/")
 	if c.topicPrefix == "" {
 		c.topicPrefix = "echonetgo"
 	}
@@ -141,21 +158,13 @@ func (c *Commander) handleClimateMessage(lifetimeCtx context.Context, _ pahomqtt
 	if payload == "" {
 		return
 	}
-	// topic = prefix/deviceName/climate/attr/set or prefix/deviceName/climate/attr
-	parts := strings.Split(topic, "/")
-	if len(parts) < 4 {
+	// topic = prefix/deviceName/climate/attr/set
+	parts, ok := c.splitTopicAfterPrefix(topic)
+	if !ok || len(parts) != 4 || parts[1] != "climate" || parts[3] != "set" {
 		return
 	}
-	// parts[0]=prefix, parts[1]=deviceName, parts[2]=climate, parts[3]=attr, optional parts[4]=set
-	deviceName := parts[1]
-	if parts[2] != "climate" {
-		return
-	}
-	attr := parts[3]
-	isSet := len(parts) > 4 && parts[4] == "set"
-	if !isSet {
-		return
-	}
+	deviceName := parts[0]
+	attr := parts[2]
 	dev := c.deviceByName(deviceName)
 	if dev == nil {
 		mqttLog.Warnf("commander: unknown device %q", deviceName)
@@ -193,13 +202,13 @@ func (c *Commander) handleWritableMessage(lifetimeCtx context.Context, _ pahomqt
 	if payload == "" {
 		return
 	}
-	parts := strings.Split(topic, "/")
-	if len(parts) != 5 || parts[4] != "set" {
+	parts, ok := c.splitTopicAfterPrefix(topic)
+	if !ok || len(parts) != 4 || parts[3] != "set" {
 		return
 	}
-	deviceName := parts[1]
-	entityType := parts[2]
-	metricName := parts[3]
+	deviceName := parts[0]
+	entityType := parts[1]
+	metricName := parts[2]
 	if entityType != "switch" && entityType != "select" && entityType != "number" {
 		return
 	}
@@ -543,19 +552,12 @@ func (c *Commander) handleLightMessage(lifetimeCtx context.Context, _ pahomqtt.C
 	if payload == "" {
 		return
 	}
-	parts := strings.Split(topic, "/")
-	if len(parts) < 4 {
+	parts, ok := c.splitTopicAfterPrefix(topic)
+	if !ok || len(parts) != 4 || parts[1] != "light" || parts[3] != "set" {
 		return
 	}
-	deviceName := parts[1]
-	if parts[2] != "light" {
-		return
-	}
-	attr := parts[3]
-	isSet := len(parts) > 4 && parts[4] == "set"
-	if !isSet {
-		return
-	}
+	deviceName := parts[0]
+	attr := parts[2]
 	dev := c.deviceByName(deviceName)
 	if dev == nil {
 		mqttLog.Warnf("commander: unknown device %q", deviceName)

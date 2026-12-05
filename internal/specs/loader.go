@@ -182,14 +182,11 @@ func parseMetricSpec(m metricYAML, devInterval time.Duration, eoj [3]byte) (*Met
 	if help == "" {
 		help = LookupEPCName(eoj, byte(m.EPC))
 	}
-	interval, err := parseMetricInterval(m.Name, m.ScrapeInterval, devInterval)
+	interval, explicitInterval, err := parseMetricInterval(m.Name, m.ScrapeInterval, devInterval)
 	if err != nil {
 		return nil, err
 	}
-	haDevice, haState, haUnit := m.HADeviceClass, m.HAStateClass, m.HAUnit
-	if haDevice == "" {
-		haDevice, haState, haUnit = inferHAMetadata(m.Name, m.Type, len(m.Enum) > 0)
-	}
+	haDevice, haState, haUnit := resolveHAMetadata(m.Name, m.Type, len(m.Enum) > 0, m.HADeviceClass, m.HAStateClass, m.HAUnit)
 	var preSetEPC byte
 	var preSetValue int
 	if m.PreSet != nil {
@@ -197,29 +194,30 @@ func parseMetricSpec(m metricYAML, devInterval time.Duration, eoj [3]byte) (*Met
 		preSetValue = m.PreSet.Value
 	}
 	return &MetricSpec{
-		EPC:            byte(m.EPC),
-		Name:           m.Name,
-		Help:           help,
-		Size:           m.Size,
-		Offset:         m.Offset,
-		Scale:          scale,
-		Signed:         m.Signed,
-		Invalid:        m.Invalid,
-		Type:           m.Type,
-		Enum:           enum,
-		ReverseEnum:    reverseEnum,
-		ScrapeInterval: interval,
-		MultiplierEPC:  byte(m.MultiplierEPC),
-		MultiplierMap:  m.MultiplierMap,
-		HADeviceClass:  haDevice,
-		HAStateClass:   haState,
-		HAUnit:         haUnit,
-		NumberMin:      m.NumberMin,
-		NumberMax:      m.NumberMax,
-		PreSetEPC:      preSetEPC,
-		PreSetValue:    preSetValue,
-		ExcludeSet:     m.ExcludeSet,
-		SetMode:        m.SetMode,
+		EPC:                    byte(m.EPC),
+		Name:                   m.Name,
+		Help:                   help,
+		Size:                   m.Size,
+		Offset:                 m.Offset,
+		Scale:                  scale,
+		Signed:                 m.Signed,
+		Invalid:                m.Invalid,
+		Type:                   m.Type,
+		Enum:                   enum,
+		ReverseEnum:            reverseEnum,
+		ScrapeInterval:         interval,
+		ExplicitScrapeInterval: explicitInterval,
+		MultiplierEPC:          byte(m.MultiplierEPC),
+		MultiplierMap:          m.MultiplierMap,
+		HADeviceClass:          haDevice,
+		HAStateClass:           haState,
+		HAUnit:                 haUnit,
+		NumberMin:              m.NumberMin,
+		NumberMax:              m.NumberMax,
+		PreSetEPC:              preSetEPC,
+		PreSetValue:            preSetValue,
+		ExcludeSet:             m.ExcludeSet,
+		SetMode:                m.SetMode,
 	}, nil
 }
 
@@ -291,18 +289,18 @@ func validateMetricScale(name string, scale float64) error {
 	return nil
 }
 
-func parseMetricInterval(name, rawInterval string, devInterval time.Duration) (time.Duration, error) {
+func parseMetricInterval(name, rawInterval string, devInterval time.Duration) (time.Duration, bool, error) {
 	if rawInterval == "" {
-		return devInterval, nil
+		return devInterval, false, nil
 	}
 	d, err := time.ParseDuration(rawInterval)
 	if err != nil {
-		return 0, fmt.Errorf("metric %s scrape_interval %q: %w", name, rawInterval, err)
+		return 0, false, fmt.Errorf("metric %s scrape_interval %q: %w", name, rawInterval, err)
 	}
 	if d <= 0 {
-		return 0, fmt.Errorf("metric %s scrape_interval must be positive", name)
+		return 0, false, fmt.Errorf("metric %s scrape_interval must be positive", name)
 	}
-	return d, nil
+	return d, true, nil
 }
 
 // mergeSuperClass injects canonical Super Class metrics into spec. Class (and
@@ -324,37 +322,36 @@ func mergeSuperClass(spec *DeviceSpec) {
 		}
 		have[m.EPC] = struct{}{}
 		interval := m.ScrapeInterval
+		explicitInterval := interval > 0
 		if interval <= 0 {
 			interval = devInterval
 		}
-		haDevice, haState, haUnit := m.HADeviceClass, m.HAStateClass, m.HAUnit
-		if haDevice == "" {
-			haDevice, haState, haUnit = inferHAMetadata(m.Name, m.Type, len(m.Enum) > 0)
-		}
+		haDevice, haState, haUnit := resolveHAMetadata(m.Name, m.Type, len(m.Enum) > 0, m.HADeviceClass, m.HAStateClass, m.HAUnit)
 		spec.Metrics = append(spec.Metrics, MetricSpec{
-			EPC:            m.EPC,
-			Name:           m.Name,
-			Help:           m.Help,
-			Size:           m.Size,
-			Offset:         m.Offset,
-			Scale:          m.Scale,
-			Signed:         m.Signed,
-			Invalid:        m.Invalid,
-			Type:           m.Type,
-			Enum:           m.Enum,
-			ReverseEnum:    m.ReverseEnum,
-			ScrapeInterval: interval,
-			MultiplierEPC:  m.MultiplierEPC,
-			MultiplierMap:  m.MultiplierMap,
-			HADeviceClass:  haDevice,
-			HAStateClass:   haState,
-			HAUnit:         haUnit,
-			NumberMin:      m.NumberMin,
-			NumberMax:      m.NumberMax,
-			PreSetEPC:      m.PreSetEPC,
-			PreSetValue:    m.PreSetValue,
-			ExcludeSet:     m.ExcludeSet,
-			SetMode:        m.SetMode,
+			EPC:                    m.EPC,
+			Name:                   m.Name,
+			Help:                   m.Help,
+			Size:                   m.Size,
+			Offset:                 m.Offset,
+			Scale:                  m.Scale,
+			Signed:                 m.Signed,
+			Invalid:                m.Invalid,
+			Type:                   m.Type,
+			Enum:                   m.Enum,
+			ReverseEnum:            m.ReverseEnum,
+			ScrapeInterval:         interval,
+			ExplicitScrapeInterval: explicitInterval,
+			MultiplierEPC:          m.MultiplierEPC,
+			MultiplierMap:          m.MultiplierMap,
+			HADeviceClass:          haDevice,
+			HAStateClass:           haState,
+			HAUnit:                 haUnit,
+			NumberMin:              m.NumberMin,
+			NumberMax:              m.NumberMax,
+			PreSetEPC:              m.PreSetEPC,
+			PreSetValue:            m.PreSetValue,
+			ExcludeSet:             m.ExcludeSet,
+			SetMode:                m.SetMode,
 		})
 	}
 }
@@ -428,6 +425,23 @@ func parseLightYAML(raw *lightYAML) (*LightSpec, error) {
 	}, nil
 }
 
+// resolveHAMetadata fills empty individual HA metadata fields using inferHAMetadata
+// without clobbering any explicitly configured fields (such as ha_unit or ha_state_class
+// when ha_device_class is intentionally omitted).
+func resolveHAMetadata(name, metricType string, hasEnum bool, deviceClass, stateClass, unit string) (string, string, string) {
+	infDevice, infState, infUnit := inferHAMetadata(name, metricType, hasEnum)
+	if deviceClass == "" {
+		deviceClass = infDevice
+	}
+	if stateClass == "" && deviceClass != "enum" {
+		stateClass = infState
+	}
+	if unit == "" && deviceClass != "enum" {
+		unit = infUnit
+	}
+	return deviceClass, stateClass, unit
+}
+
 // inferHAMetadata derives HA device_class, state_class, and unit from metric
 // naming conventions when not explicitly set in the YAML spec.
 func inferHAMetadata(name, metricType string, hasEnum bool) (deviceClass, stateClass, unit string) {
@@ -467,12 +481,13 @@ func inferHAMetadata(name, metricType string, hasEnum bool) (deviceClass, stateC
 }
 
 func enumValueFits(v int, size int, signed bool) bool {
-	bits := size * 8
+	bits := uint(size * 8)
+	v64 := int64(v)
 	if signed {
-		minVal := -(1 << (bits - 1))
-		maxVal := (1 << (bits - 1)) - 1
-		return v >= minVal && v <= maxVal
+		minVal := -(int64(1) << (bits - 1))
+		maxVal := (int64(1) << (bits - 1)) - 1
+		return v64 >= minVal && v64 <= maxVal
 	}
-	maxVal := (1 << bits) - 1
-	return v >= 0 && v <= maxVal
+	maxVal := (int64(1) << bits) - 1
+	return v64 >= 0 && v64 <= maxVal
 }

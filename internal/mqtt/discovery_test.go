@@ -326,3 +326,136 @@ func TestEnsureDiscovery_IncrementalWritableMetricsAcrossScrapeIntervals(t *test
 		t.Fatalf("expected both writable entities republished after infoKey change (num=%v sel=%v)", republishedNum, republishedSel)
 	}
 }
+
+func TestEnsureDiscovery_BrokerOutageDoesNotPoisonPublishedCache(t *testing.T) {
+	fc := &fakeMQTTClient{failNext: true}
+	p := &Publisher{
+		client:            fc,
+		topicPrefix:       "echonetgo",
+		discoveryPrefix:   "homeassistant",
+		swVersion:         "1.0.0",
+		published:         make(map[string]string),
+		publishedWritable: make(map[string]map[string]struct{}),
+		infoSkips:         make(map[string]int),
+	}
+
+	dev := config.Device{Name: "ac_living"}
+	info := echonet.DeviceInfo{Manufacturer: "Mitsubishi", ProductCode: "MAC-900IF", UID: "uid1"}
+	metricSpecs := []specs.MetricSpec{
+		{EPC: 0x80, Name: "operation_status", ScrapeInterval: time.Minute},
+	}
+
+	// First attempt fails -> must NOT mark device as published.
+	p.ensureDiscovery(dev, info, metricSpecs, nil, nil, nil, map[string]echonet.MetricValue{"operation_status": {Value: 0x30}})
+	if _, ok := p.published[dev.Name]; ok {
+		t.Fatal("expected p.published to remain empty when discovery publish failed")
+	}
+
+	// Broker recovers -> second attempt must publish sensors and record p.published.
+	fc.failNext = false
+	fc.publishes = nil
+	p.ensureDiscovery(dev, info, metricSpecs, nil, nil, nil, map[string]echonet.MetricValue{"operation_status": {Value: 0x30}})
+	if _, ok := p.published[dev.Name]; !ok {
+		t.Fatal("expected p.published to be populated after recovery")
+	}
+	var foundSensor bool
+	for _, pub := range fc.publishes {
+		if pub.topic == "homeassistant/sensor/ac_living_operation_status/config" && len(pub.payload) > 0 {
+			foundSensor = true
+		}
+	}
+	if !foundSensor {
+		t.Fatal("expected sensor discovery payload after broker recovery")
+	}
+}
+
+func TestEnsureDiscovery_ClimateAndLightHaveNullNameAndSortedOptions(t *testing.T) {
+	fc := &fakeMQTTClient{}
+	p := &Publisher{
+		client:            fc,
+		topicPrefix:       "echonetgo",
+		discoveryPrefix:   "homeassistant",
+		swVersion:         "1.0.0",
+		published:         make(map[string]string),
+		publishedWritable: make(map[string]map[string]struct{}),
+		infoSkips:         make(map[string]int),
+	}
+
+	vAuto, vCool, vCustom := 0x41, 0x42, 0x49
+	cl := &specs.ClimateSpec{
+		ModeEPC:               0xB0,
+		TemperatureEPC:        0xB3,
+		CurrentTemperatureEPC: 0xBB,
+		FanModeEPC:            0xA0,
+		MinTemp:               16,
+		MaxTemp:               30,
+		TempStep:              1,
+		Modes:                 map[string]*int{"off": nil, "auto": &vAuto, "cool": &vCool, "turbo": &vCustom, "eco": &vCustom},
+	}
+	lt := &specs.LightSpec{
+		BrightnessEPC:   0xB0,
+		ColorSettingEPC: 0xB1,
+		ColorSettings:   map[string]int{"warm": 0x41, "daylight": 0x42},
+	}
+	metricSpecs := []specs.MetricSpec{
+		{EPC: 0x80, Name: "operation_status", ScrapeInterval: time.Minute, HADeviceClass: "enum", Enum: map[int]string{0x31: "off", 0x30: "on"}},
+		{EPC: 0xA0, Name: "fan_mode", ScrapeInterval: time.Minute, ReverseEnum: map[string]int{"zebra": 0x50, "alpha": 0x51, "auto": 0x41, "level_1": 0x31}},
+	}
+	info := echonet.DeviceInfo{Manufacturer: "TestMfg", ProductCode: "M1", UID: "u1"}
+	metrics := map[string]echonet.MetricValue{"operation_status": {Value: 0x30}}
+
+	p.ensureDiscovery(config.Device{Name: "living_ac"}, info, metricSpecs, nil, cl, nil, metrics)
+	p.ensureDiscovery(config.Device{Name: "living_light"}, info, metricSpecs, nil, nil, lt, metrics)
+
+	byTopic := fc.byTopic()
+
+	var clPayload map[string]any
+	if err := json.Unmarshal([]byte(byTopic["homeassistant/climate/living_ac_climate/config"]), &clPayload); err != nil {
+		t.Fatalf("unmarshal climate payload: %v", err)
+	}
+	if nameVal, exists := clPayload["name"]; !exists || nameVal != nil {
+		t.Fatalf("climate name = %v (exists=%v), want explicit null", nameVal, exists)
+	}
+	if !reflect.DeepEqual(clPayload["modes"], []any{"off", "auto", "cool", "eco", "turbo"}) {
+		t.Fatalf("climate modes = %v, want deterministic [off auto cool eco turbo]", clPayload["modes"])
+	}
+	if !reflect.DeepEqual(clPayload["fan_modes"], []any{"auto", "level_1", "alpha", "zebra"}) {
+		t.Fatalf("climate fan_modes = %v, want deterministic [auto level_1 alpha zebra]", clPayload["fan_modes"])
+	}
+
+	var ltPayload map[string]any
+	if err := json.Unmarshal([]byte(byTopic["homeassistant/light/living_light_light/config"]), &ltPayload); err != nil {
+		t.Fatalf("unmarshal light payload: %v", err)
+	}
+	if nameVal, exists := ltPayload["name"]; !exists || nameVal != nil {
+		t.Fatalf("light name = %v (exists=%v), want explicit null", nameVal, exists)
+	}
+
+	var sensorPayload map[string]any
+	if err := json.Unmarshal([]byte(byTopic["homeassistant/sensor/living_ac_operation_status/config"]), &sensorPayload); err != nil {
+		t.Fatalf("unmarshal sensor payload: %v", err)
+	}
+	if !reflect.DeepEqual(sensorPayload["options"], []any{"off", "on"}) {
+		t.Fatalf("sensor options = %v, want sorted [off on]", sensorPayload["options"])
+	}
+}
+
+func TestPublishBridgeDevice_OmitsExpireAfter(t *testing.T) {
+	fc := &fakeMQTTClient{}
+	p := &Publisher{
+		client:          fc,
+		topicPrefix:     "echonetgo",
+		discoveryPrefix: "homeassistant",
+		swVersion:       "1.0.0",
+	}
+	p.publishBridgeDevice()
+
+	got := fc.byTopic()
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(got["homeassistant/sensor/echonetgo_bridge_status/config"]), &payload); err != nil {
+		t.Fatalf("unmarshal bridge payload: %v", err)
+	}
+	if _, hasExpire := payload["expire_after"]; hasExpire {
+		t.Fatalf("bridge discovery should omit expire_after, got %v", payload["expire_after"])
+	}
+}

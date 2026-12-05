@@ -33,6 +33,7 @@ type Publisher struct {
 	topicPrefix     string
 	discoveryPrefix string
 	swVersion       string
+	broker          string
 
 	mu                sync.Mutex
 	published         map[string]string              // tracks device name -> "manufacturer|model|w:N" published
@@ -44,12 +45,13 @@ type Publisher struct {
 
 	// Async publish pipeline: updates are coalesced per device and drained by a
 	// single worker, so a slow broker never stalls the scrape/INF/command path.
-	publishFn func(poller.DeviceState)      // defaults to PublishDeviceState; overridable in tests
-	pubMu     sync.Mutex                    // guards pending
-	pending   map[string]poller.DeviceState // dev.Name -> latest state awaiting publish
-	wake      chan struct{}                 // cap 1: non-blocking signal to the worker
-	stop      chan struct{}                 // closed on Disconnect to stop the worker
-	done      chan struct{}                 // closed when the worker goroutine exits
+	publishFn  func(poller.DeviceState)      // defaults to PublishDeviceState; overridable in tests
+	pubMu      sync.Mutex                    // guards pending and lastStates
+	pending    map[string]poller.DeviceState // dev.Name -> latest state awaiting publish
+	lastStates map[string]poller.DeviceState // dev.Name -> last known state for reconnect replay
+	wake       chan struct{}                 // cap 1: non-blocking signal to the worker
+	stop       chan struct{}                 // closed on Disconnect to stop the worker
+	done       chan struct{}                 // closed when the worker goroutine exits
 }
 
 // NewPublisher creates a connected MQTT publisher. Returns nil if broker is empty.
@@ -57,14 +59,19 @@ func NewPublisher(cfg config.MQTTConfig, swVersion string) (*Publisher, error) {
 	if cfg.Broker == "" {
 		return nil, nil
 	}
+	cfg.TopicPrefix = normalizePrefix(cfg.TopicPrefix, "echonetgo")
+	cfg.DiscoveryPrefix = normalizePrefix(cfg.DiscoveryPrefix, "homeassistant")
+
 	pub := &Publisher{
 		topicPrefix:       cfg.TopicPrefix,
 		discoveryPrefix:   cfg.DiscoveryPrefix,
 		swVersion:         swVersion,
+		broker:            cfg.Broker,
 		published:         make(map[string]string),
 		publishedWritable: make(map[string]map[string]struct{}),
 		infoSkips:         make(map[string]int),
 		pending:           make(map[string]poller.DeviceState),
+		lastStates:        make(map[string]poller.DeviceState),
 		wake:              make(chan struct{}, 1),
 		stop:              make(chan struct{}),
 		done:              make(chan struct{}),
@@ -72,37 +79,7 @@ func NewPublisher(cfg config.MQTTConfig, swVersion string) (*Publisher, error) {
 	pub.publishFn = pub.PublishDeviceState
 	go pub.publishWorker()
 
-	opts := pahomqtt.NewClientOptions().
-		AddBroker(cfg.Broker).
-		SetClientID("echonetgo").
-		SetKeepAlive(60 * time.Second).
-		SetAutoReconnect(true).
-		SetConnectRetry(true).
-		SetConnectRetryInterval(10 * time.Second).
-		SetCleanSession(true).
-		SetConnectionLostHandler(func(_ pahomqtt.Client, err error) {
-			mqttLog.Warnf("connection lost: %v", err)
-		}).
-		SetOnConnectHandler(func(c pahomqtt.Client) {
-			mqttLog.Infof("connected to %s", cfg.Broker)
-			// (Re)publish the bridge device on every connect so HA discovery
-			// survives broker restarts and a deferred first connection. Run in a
-			// goroutine to avoid blocking paho's connection routine on publish
-			// acks. Retained publishes make this idempotent.
-			go pub.publishBridgeDevice()
-			pub.muConnect.Lock()
-			callbacks := append([]func(pahomqtt.Client){}, pub.onConnectCallbacks...)
-			pub.muConnect.Unlock()
-			for _, cb := range callbacks {
-				go cb(c)
-			}
-		})
-	if cfg.Username != "" {
-		opts.SetUsername(cfg.Username)
-	}
-	if cfg.Password != "" {
-		opts.SetPassword(cfg.Password)
-	}
+	opts := buildClientOptions(cfg, pub.handleConnect)
 
 	client := pahomqtt.NewClient(opts)
 	pub.client = client
@@ -119,6 +96,75 @@ func NewPublisher(cfg config.MQTTConfig, swVersion string) (*Publisher, error) {
 		mqttLog.Warnf("mqtt connect to %s failed: %v; continuing with background retry", cfg.Broker, err)
 	}
 	return pub, nil
+}
+
+// normalizePrefix strips trailing slashes and falls back to def when empty.
+func normalizePrefix(prefix, def string) string {
+	p := strings.TrimRight(prefix, "/")
+	if p == "" {
+		return def
+	}
+	return p
+}
+
+func buildClientOptions(cfg config.MQTTConfig, onConnect func(pahomqtt.Client)) *pahomqtt.ClientOptions {
+	topicPrefix := normalizePrefix(cfg.TopicPrefix, "echonetgo")
+	opts := pahomqtt.NewClientOptions().
+		AddBroker(cfg.Broker).
+		SetClientID("echonetgo").
+		SetKeepAlive(60*time.Second).
+		SetAutoReconnect(true).
+		SetConnectRetry(true).
+		SetConnectRetryInterval(10*time.Second).
+		SetCleanSession(true).
+		SetWill(topicPrefix+"/bridge/availability", "offline", qos, true).
+		SetConnectionLostHandler(func(_ pahomqtt.Client, err error) {
+			mqttLog.Warnf("connection lost: %v", err)
+		}).
+		SetOnConnectHandler(onConnect)
+	if cfg.Username != "" {
+		opts.SetUsername(cfg.Username)
+	}
+	if cfg.Password != "" {
+		opts.SetPassword(cfg.Password)
+	}
+	return opts
+}
+
+func (p *Publisher) handleConnect(c pahomqtt.Client) {
+	mqttLog.Infof("connected to %s", p.broker)
+	p.resetDiscovery()
+	// (Re)publish the bridge device on every connect so HA discovery
+	// survives broker restarts and a deferred first connection. Run in a
+	// goroutine to avoid blocking paho's connection routine on publish
+	// acks. Retained publishes make this idempotent.
+	go p.publishBridgeDevice()
+	p.requeueLastStates()
+	p.muConnect.Lock()
+	callbacks := append([]func(pahomqtt.Client){}, p.onConnectCallbacks...)
+	p.muConnect.Unlock()
+	for _, cb := range callbacks {
+		go cb(c)
+	}
+}
+
+func (p *Publisher) resetDiscovery() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.published = make(map[string]string)
+	p.publishedWritable = make(map[string]map[string]struct{})
+}
+
+func (p *Publisher) requeueLastStates() {
+	p.pubMu.Lock()
+	states := make([]poller.DeviceState, 0, len(p.lastStates))
+	for _, st := range p.lastStates {
+		states = append(states, st)
+	}
+	p.pubMu.Unlock()
+	for _, st := range states {
+		p.EnqueueDeviceState(st)
+	}
 }
 
 // RegisterOnConnect registers a callback to be run whenever the client connects or reconnects.
@@ -146,10 +192,12 @@ func (p *Publisher) Disconnect() {
 	case <-time.After(publishTimeout):
 		mqttLog.Warnf("publish worker did not drain within %s", publishTimeout)
 	}
-	topic := fmt.Sprintf("%s/bridge/availability", p.topicPrefix)
-	token := p.client.Publish(topic, qos, true, "offline")
-	token.WaitTimeout(publishTimeout)
-	p.client.Disconnect(1000)
+	if p.client != nil {
+		topic := fmt.Sprintf("%s/bridge/availability", p.topicPrefix)
+		token := p.client.Publish(topic, qos, true, "offline")
+		token.WaitTimeout(publishTimeout)
+		p.client.Disconnect(1000)
+	}
 	mqttLog.Infof("disconnected")
 }
 
@@ -157,7 +205,14 @@ func (p *Publisher) Disconnect() {
 // without blocking on broker I/O. Registered as the cache onUpdate callback.
 func (p *Publisher) EnqueueDeviceState(st poller.DeviceState) {
 	p.pubMu.Lock()
+	if p.pending == nil {
+		p.pending = make(map[string]poller.DeviceState)
+	}
+	if p.lastStates == nil {
+		p.lastStates = make(map[string]poller.DeviceState)
+	}
 	p.pending[st.Device.Name] = st // coalesce: latest state wins
+	p.lastStates[st.Device.Name] = st
 	p.pubMu.Unlock()
 	select {
 	case p.wake <- struct{}{}:

@@ -7,6 +7,7 @@ import (
 
 	"github.com/inexcession/echonetgo/internal/config"
 	"github.com/inexcession/echonetgo/internal/echonet"
+	"github.com/inexcession/echonetgo/internal/specs"
 )
 
 func TestScheduler_RunDeviceInfoRefresher_DoesNotExecuteOnStart(t *testing.T) {
@@ -102,5 +103,30 @@ func TestScheduler_UpfrontDeviceInfo_SatisfiesReconciler(t *testing.T) {
 	// Now all capabilities are satisfied, so NeedsReconciliation is false.
 	if r.NeedsReconciliation(dev) {
 		t.Fatal("expected device with upfront info to not need reconciliation")
+	}
+}
+
+func TestResolveDeviceMetricsIntervals(t *testing.T) {
+	base := []specs.MetricSpec{
+		{EPC: 0x80, Name: "operation_status", ScrapeInterval: time.Minute, ExplicitScrapeInterval: false},
+		{EPC: 0xB3, Name: "set_temperature_celsius", ScrapeInterval: time.Minute, ExplicitScrapeInterval: false},
+		{EPC: 0x8F, Name: "power_saving_operation", ScrapeInterval: 10 * time.Minute, ExplicitScrapeInterval: true},
+	}
+
+	dev := config.Device{Name: "ac", IP: "192.0.2.10", Class: "home_ac", ScrapeInterval: "5m"}
+	resolved := resolveDeviceMetricsIntervals(dev, base, time.Minute)
+
+	if resolved[0].ScrapeInterval != 5*time.Minute {
+		t.Fatalf("0x80 ScrapeInterval = %v, want 5m", resolved[0].ScrapeInterval)
+	}
+	if resolved[1].ScrapeInterval != 5*time.Minute {
+		t.Fatalf("0xB3 ScrapeInterval = %v, want 5m", resolved[1].ScrapeInterval)
+	}
+	if resolved[2].ScrapeInterval != 10*time.Minute {
+		t.Fatalf("0x8F explicit ScrapeInterval = %v, want 10m preserved", resolved[2].ScrapeInterval)
+	}
+	// Shared spec slice must not be mutated.
+	if base[0].ScrapeInterval != time.Minute {
+		t.Fatalf("base[0].ScrapeInterval mutated to %v", base[0].ScrapeInterval)
 	}
 }

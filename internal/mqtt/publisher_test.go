@@ -11,6 +11,7 @@ import (
 
 	"github.com/inexcession/echonetgo/internal/config"
 	"github.com/inexcession/echonetgo/internal/echonet"
+	"github.com/inexcession/echonetgo/internal/poller"
 	"github.com/inexcession/echonetgo/internal/specs"
 )
 
@@ -274,7 +275,7 @@ func TestIsLightEPC_WithScenes(t *testing.T) {
 
 func TestHaLightDiscoveryPayload_JSONStructure(t *testing.T) {
 	payload := haLightDiscoveryPayload{
-		Name:                   "Living Room",
+		Name:                   nil,
 		UniqueID:               "echonetgo_living_room_light",
 		CommandTopic:           "echonetgo/living_room/light/power/set",
 		StateTopic:             "echonetgo/living_room/light/power/state",
@@ -313,6 +314,9 @@ func TestHaLightDiscoveryPayload_JSONStructure(t *testing.T) {
 	device, _ := decoded["device"].(map[string]interface{})
 	if device == nil {
 		t.Fatal("device missing")
+	}
+	if nameVal, exists := decoded["name"]; !exists || nameVal != nil {
+		t.Fatalf("name = %v (exists=%v), want explicit null", nameVal, exists)
 	}
 }
 
@@ -375,10 +379,11 @@ func TestFanModesFromSpec(t *testing.T) {
 
 type fakeToken struct {
 	pahomqtt.Token
+	err error
 }
 
 func (fakeToken) WaitTimeout(time.Duration) bool { return true }
-func (fakeToken) Error() error                   { return nil }
+func (t fakeToken) Error() error                 { return t.err }
 
 type publishedMsg struct {
 	topic    string
@@ -390,6 +395,14 @@ type fakeMQTTClient struct {
 	pahomqtt.Client
 	mu        sync.Mutex
 	publishes []publishedMsg
+	failNext  bool
+	connected bool
+}
+
+func (f *fakeMQTTClient) IsConnected() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.connected
 }
 
 func (f *fakeMQTTClient) Publish(topic string, _ byte, retained bool, payload interface{}) pahomqtt.Token {
@@ -402,7 +415,11 @@ func (f *fakeMQTTClient) Publish(topic string, _ byte, retained bool, payload in
 	}
 	f.mu.Lock()
 	f.publishes = append(f.publishes, publishedMsg{topic: topic, retained: retained, payload: data})
+	shouldFail := f.failNext
 	f.mu.Unlock()
+	if shouldFail {
+		return fakeToken{err: fmt.Errorf("broker unavailable")}
+	}
 	return fakeToken{}
 }
 
@@ -580,5 +597,72 @@ func TestPublishWritableState_Switch(t *testing.T) {
 				t.Fatalf("got %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestBuildClientOptions_ConfiguresLWT(t *testing.T) {
+	opts := buildClientOptions(config.MQTTConfig{
+		Broker:      "tcp://192.0.2.10:1883",
+		TopicPrefix: "home/iot/echonetgo/",
+	}, nil)
+	if !opts.WillEnabled {
+		t.Fatal("expected WillEnabled=true")
+	}
+	if opts.WillTopic != "home/iot/echonetgo/bridge/availability" {
+		t.Fatalf("WillTopic = %q, want home/iot/echonetgo/bridge/availability", opts.WillTopic)
+	}
+	if string(opts.WillPayload) != "offline" {
+		t.Fatalf("WillPayload = %q, want offline", string(opts.WillPayload))
+	}
+	if !opts.WillRetained || opts.WillQos != qos {
+		t.Fatalf("WillRetained=%v WillQos=%d, want true and %d", opts.WillRetained, opts.WillQos, qos)
+	}
+}
+
+func TestPublisher_HandleConnectResetsDiscoveryAndRequeuesLastStates(t *testing.T) {
+	fc := &fakeMQTTClient{}
+	p := newTestPublisher()
+	p.client = fc
+	p.topicPrefix = "echonetgo"
+	p.discoveryPrefix = "homeassistant"
+	p.published["devA"] = "old|key|w:0"
+	p.publishedWritable = map[string]map[string]struct{}{
+		"devA": {"timer": {}},
+	}
+
+	p.EnqueueDeviceState(dstate("devA", 42))
+	// Drain initial queued item before simulating reconnect.
+	p.publishFn = func(st poller.DeviceState) {}
+	p.drainPending()
+
+	cbDone := make(chan struct{})
+	p.RegisterOnConnect(func(pahomqtt.Client) { close(cbDone) })
+
+	requeued := make(chan poller.DeviceState, 1)
+	p.publishFn = func(st poller.DeviceState) { requeued <- st }
+	p.handleConnect(fc)
+
+	p.mu.Lock()
+	pubLen := len(p.published)
+	writLen := len(p.publishedWritable)
+	p.mu.Unlock()
+	if pubLen != 0 || writLen != 0 {
+		t.Fatalf("expected discovery caches reset on connect, got published=%d writable=%d", pubLen, writLen)
+	}
+
+	select {
+	case <-cbDone:
+	case <-time.After(time.Second):
+		t.Fatal("onConnect callback not invoked")
+	}
+
+	p.drainPending()
+	select {
+	case st := <-requeued:
+		if st.Device.Name != "devA" || st.Metrics["m"].Value != 42 {
+			t.Fatalf("unexpected requeued state: %+v", st)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected last state to be re-enqueued on reconnect")
 	}
 }

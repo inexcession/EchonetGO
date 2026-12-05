@@ -190,3 +190,43 @@ func TestDispatchFixedConnFrame(t *testing.T) {
 		}
 	})
 }
+
+func TestResolveMulticastInterface(t *testing.T) {
+	ifaces, err := net.Interfaces()
+	if err != nil || len(ifaces) == 0 {
+		t.Skip("no local network interfaces available")
+	}
+	sampleIface := ifaces[0].Name
+
+	t.Run("accepts interface name with whitespace", func(t *testing.T) {
+		iface, label, err := resolveMulticastInterface(" " + sampleIface + " ")
+		if err != nil {
+			t.Fatalf("resolveMulticastInterface(%q) error = %v", sampleIface, err)
+		}
+		if iface == nil || iface.Name != sampleIface || label != sampleIface {
+			t.Fatalf("got iface=%v label=%q, want %q", iface, label, sampleIface)
+		}
+	})
+
+	t.Run("accepts IPv4 address", func(t *testing.T) {
+		_, label, err := resolveMulticastInterface(" 127.0.0.1 ")
+		if err != nil {
+			t.Fatalf("resolveMulticastInterface(127.0.0.1) error = %v", err)
+		}
+		if label == "" {
+			t.Fatal("expected non-empty label for IPv4 address")
+		}
+	})
+
+	t.Run("rejects unknown interface name", func(t *testing.T) {
+		if _, _, err := resolveMulticastInterface("nonexistent_iface_99"); err == nil {
+			t.Fatal("expected error for unknown interface name")
+		}
+	})
+
+	t.Run("rejects empty entry", func(t *testing.T) {
+		if _, _, err := resolveMulticastInterface("   "); err == nil {
+			t.Fatal("expected error for empty entry")
+		}
+	})
+}

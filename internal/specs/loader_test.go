@@ -1,6 +1,7 @@
 package specs
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -774,5 +775,89 @@ func TestLoad_VendorSpecMergesCorrectly(t *testing.T) {
 	}
 	if !hasOp {
 		t.Errorf("vendor spec should have operation_status (0x80) from YAML or Super Class merge")
+	}
+}
+
+func TestResolveHAMetadata_PreservesExplicitUnitAndStateClass(t *testing.T) {
+	data := []byte(`
+eoj: [0x01, 0x35, 0x01]
+description: "air cleaner"
+metrics:
+  - epc: 0xE0
+    name: air_flow_volume
+    size: 2
+    type: gauge
+    ha_state_class: measurement
+    ha_unit: "ppm"
+  - epc: 0xE1
+    name: indoor_temperature_celsius
+    size: 1
+    type: gauge
+    ha_unit: "K"
+`)
+	spec, err := parseDeviceYAML(data)
+	if err != nil {
+		t.Fatalf("parseDeviceYAML() error = %v", err)
+	}
+	m0 := spec.Metrics[0]
+	if m0.HADeviceClass != "" || m0.HAStateClass != "measurement" || m0.HAUnit != "ppm" {
+		t.Fatalf("m0 HA = (%q, %q, %q), want (\"\", \"measurement\", \"ppm\")", m0.HADeviceClass, m0.HAStateClass, m0.HAUnit)
+	}
+	m1 := spec.Metrics[1]
+	if m1.HADeviceClass != "temperature" || m1.HAStateClass != "measurement" || m1.HAUnit != "K" {
+		t.Fatalf("m1 HA = (%q, %q, %q), want (\"temperature\", \"measurement\", \"K\")", m1.HADeviceClass, m1.HAStateClass, m1.HAUnit)
+	}
+}
+
+func TestParseDeviceYAML_ExplicitScrapeIntervalTracking(t *testing.T) {
+	dir := t.TempDir()
+	yaml := []byte(`
+eoj: [0x01, 0x30, 0x01]
+default_scrape_interval: 1m
+metrics:
+  - epc: 0xBB
+    name: indoor_temperature_celsius
+    size: 1
+    type: gauge
+  - epc: 0x8F
+    name: power_saving_operation
+    size: 1
+    type: gauge
+    scrape_interval: 10m
+`)
+	if err := os.WriteFile(filepath.Join(dir, "home_ac.yaml"), yaml, 0600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	byEPC := make(map[byte]MetricSpec)
+	for _, m := range loaded["home_ac"].Metrics {
+		byEPC[m.EPC] = m
+	}
+	if byEPC[0xBB].ExplicitScrapeInterval {
+		t.Fatal("0xBB should have ExplicitScrapeInterval=false")
+	}
+	if !byEPC[0x8F].ExplicitScrapeInterval {
+		t.Fatal("0x8F should have ExplicitScrapeInterval=true")
+	}
+	if byEPC[0x80].ExplicitScrapeInterval {
+		t.Fatal("SuperClass 0x80 should have ExplicitScrapeInterval=false")
+	}
+	if !byEPC[0x88].ExplicitScrapeInterval {
+		t.Fatal("SuperClass 0x88 (10m) should have ExplicitScrapeInterval=true")
+	}
+}
+
+func TestEnumValueFits_Size4Bounds(t *testing.T) {
+	if !enumValueFits(0, 4, false) || !enumValueFits(math.MaxUint32, 4, false) {
+		t.Fatal("unsigned 4-byte bounds failed")
+	}
+	if enumValueFits(-1, 4, false) {
+		t.Fatal("unsigned 4-byte should reject -1")
+	}
+	if !enumValueFits(math.MaxInt32, 4, true) || !enumValueFits(math.MinInt32, 4, true) {
+		t.Fatal("signed 4-byte bounds failed")
 	}
 }

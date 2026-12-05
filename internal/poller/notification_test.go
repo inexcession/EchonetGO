@@ -205,3 +205,70 @@ func TestRecordPush_MultipleEPCs(t *testing.T) {
 		t.Fatal("0xA0 should NOT be skippable (not pushed)")
 	}
 }
+
+func TestIngestNotification_MultiplierEPC(t *testing.T) {
+	mulMap := map[int]float64{0x00: 1.0, 0x02: 0.01}
+	dev := config.Device{Name: "breaker", IP: "192.0.2.20", Class: "power_dist_board"}
+	devSpecs := []specs.MetricSpec{
+		{
+			EPC:           0xC0,
+			Name:          "cumulative_energy_normal_kwh",
+			Size:          4,
+			Scale:         1,
+			Type:          "counter",
+			MultiplierEPC: 0xC2,
+			MultiplierMap: mulMap,
+		},
+		{
+			EPC:  0xC2,
+			Name: "energy_unit",
+			Size: 1,
+			Type: "gauge",
+		},
+	}
+
+	t.Run("skips unscaled value and does not record push when multiplier uncached", func(t *testing.T) {
+		c := NewCache()
+		c.SetDeviceEOJ(dev, [3]byte{0x02, 0x87, 0x01})
+		c.SetNotificationEPCs(dev, map[byte]struct{}{0xC0: {}})
+		c.SetDeviceSpecs(dev, devSpecs)
+
+		c.IngestNotification(dev.IP, [3]byte{0x02, 0x87, 0x01}, []echonet.Property{
+			{EPC: 0xC0, PDC: 4, EDT: []byte{0x00, 0x00, 0x03, 0xE8}}, // raw 1000
+		}, []config.Device{dev})
+
+		_, _, _, metrics := c.Get(dev)
+		if _, ok := metrics["cumulative_energy_normal_kwh"]; ok {
+			t.Fatal("expected cumulative_energy_normal_kwh to be skipped when multiplier is uncached")
+		}
+		if c.ShouldSkipPoll(dev, 0xC0, time.Minute) {
+			t.Fatal("expected 0xC0 not to be marked pushed when metric was skipped")
+		}
+	})
+
+	t.Run("applies cached multiplier EPC during INF ingest", func(t *testing.T) {
+		c := NewCache()
+		c.SetDeviceEOJ(dev, [3]byte{0x02, 0x87, 0x01})
+		c.SetNotificationEPCs(dev, map[byte]struct{}{0xC0: {}})
+		c.SetDeviceSpecs(dev, devSpecs)
+		c.Update(dev, "24h", 24*time.Hour, true, 0.1, map[string]echonet.MetricValue{
+			"energy_unit": {Value: 0x02, Type: "gauge"}, // 0.01 multiplier
+		}, "")
+
+		c.IngestNotification(dev.IP, [3]byte{0x02, 0x87, 0x01}, []echonet.Property{
+			{EPC: 0xC0, PDC: 4, EDT: []byte{0x00, 0x00, 0x03, 0xE8}}, // raw 1000 * 0.01 = 10
+		}, []config.Device{dev})
+
+		_, _, _, metrics := c.Get(dev)
+		mv, ok := metrics["cumulative_energy_normal_kwh"]
+		if !ok {
+			t.Fatal("expected cumulative_energy_normal_kwh to be ingested with cached multiplier")
+		}
+		if mv.Value != 10 {
+			t.Fatalf("value = %v, want 10", mv.Value)
+		}
+		if !c.ShouldSkipPoll(dev, 0xC0, time.Minute) {
+			t.Fatal("expected 0xC0 to be marked pushed after successful multiplier ingest")
+		}
+	})
+}

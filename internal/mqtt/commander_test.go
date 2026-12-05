@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	pahomqtt "github.com/eclipse/paho.mqtt.golang"
+
 	"github.com/inexcession/echonetgo/internal/config"
 	"github.com/inexcession/echonetgo/internal/echonet"
 	"github.com/inexcession/echonetgo/internal/poller"
@@ -276,4 +278,95 @@ func TestCommander_HandleLightEffect_Validation(t *testing.T) {
 	cmd.handleLightEffect(context.Background(), addr, eoj, &dev, "not_a_scene", sceneSpec, nil, writable, true)
 	cmd.handleLightEffect(context.Background(), addr, eoj, &dev, "scene_0", sceneSpec, nil, writable, true)
 	cmd.handleLightEffect(context.Background(), addr, eoj, &dev, "scene_5", sceneSpec, nil, writable, true)
+}
+
+type fakeMessage struct {
+	topic   string
+	payload []byte
+}
+
+func (m fakeMessage) Duplicate() bool   { return false }
+func (m fakeMessage) Qos() byte         { return 1 }
+func (m fakeMessage) Retained() bool    { return false }
+func (m fakeMessage) Topic() string     { return m.topic }
+func (m fakeMessage) MessageID() uint16 { return 1 }
+func (m fakeMessage) Payload() []byte   { return m.payload }
+func (m fakeMessage) Ack()              {}
+
+var _ pahomqtt.Message = fakeMessage{}
+
+func TestCommander_MultiSegmentTopicPrefix(t *testing.T) {
+	cache := poller.NewCache()
+	acDev := config.Device{Name: "ac_living", IP: "192.0.2.50", Class: "home_ac"}
+	ltDev := config.Device{Name: "ceiling_light", IP: "192.0.2.51", Class: "general_lighting"}
+	cfg := &config.Config{Devices: []config.Device{acDev, ltDev}}
+
+	cache.SetDeviceEOJ(acDev, [3]byte{1, 0x30, 1})
+	cache.SetDeviceEOJ(ltDev, [3]byte{2, 0x90, 1})
+	cache.SetDeviceSpecs(acDev, []specs.MetricSpec{
+		{EPC: 0x80, Name: "operation_status", Size: 1},
+		{EPC: 0x90, Name: "on_timer", Size: 1, Enum: map[int]string{0x41: "on", 0x42: "off"}, ReverseEnum: map[string]int{"on": 0x41, "off": 0x42}},
+		{EPC: 0xB3, Name: "set_temperature_celsius", Size: 1},
+	})
+	cache.SetDeviceSpecs(ltDev, []specs.MetricSpec{
+		{EPC: 0x80, Name: "operation_status", Size: 1},
+		{EPC: 0xB0, Name: "brightness", Size: 1},
+	})
+	cache.SetDeviceClimate(acDev, &specs.ClimateSpec{TemperatureEPC: 0xB3})
+	cache.SetDeviceLight(ltDev, &specs.LightSpec{BrightnessEPC: 0xB0})
+
+	// Test with trailing slash normalized on multi-segment prefix.
+	cmd := NewCommander(nil, cache, cfg, "home/iot/echonetgo/")
+	rec := &mockReconciler{}
+	cmd.SetReconciler(rec)
+
+	// 1. Climate command with multi-segment prefix triggers permissive reconciler (proving prefix & device parsed).
+	func() {
+		defer func() { _ = recover() }()
+		cmd.handleClimateMessage(context.Background(), nil, fakeMessage{
+			topic:   "home/iot/echonetgo/ac_living/climate/temperature/set",
+			payload: []byte("24"),
+		})
+	}()
+	if !rec.called || rec.dev.Name != "ac_living" {
+		t.Fatalf("climate multi-segment prefix failed: called=%v dev=%q", rec.called, rec.dev.Name)
+	}
+
+	// 2. Light command with multi-segment prefix.
+	rec.called = false
+	rec.dev = config.Device{}
+	func() {
+		defer func() { _ = recover() }()
+		cmd.handleLightMessage(context.Background(), nil, fakeMessage{
+			topic:   "home/iot/echonetgo/ceiling_light/light/brightness/set",
+			payload: []byte("80"),
+		})
+	}()
+	if !rec.called || rec.dev.Name != "ceiling_light" {
+		t.Fatalf("light multi-segment prefix failed: called=%v dev=%q", rec.called, rec.dev.Name)
+	}
+
+	// 3. Writable switch command with multi-segment prefix.
+	rec.called = false
+	rec.dev = config.Device{}
+	func() {
+		defer func() { _ = recover() }()
+		cmd.handleWritableMessage(context.Background(), nil, fakeMessage{
+			topic:   "home/iot/echonetgo/ac_living/switch/on_timer/set",
+			payload: []byte("ON"),
+		})
+	}()
+	if !rec.called || rec.dev.Name != "ac_living" {
+		t.Fatalf("writable multi-segment prefix failed: called=%v dev=%q", rec.called, rec.dev.Name)
+	}
+
+	// 4. Mismatched prefix is ignored cleanly.
+	rec.called = false
+	cmd.handleWritableMessage(context.Background(), nil, fakeMessage{
+		topic:   "other/prefix/ac_living/switch/on_timer/set",
+		payload: []byte("ON"),
+	})
+	if rec.called {
+		t.Fatal("expected mismatched topic prefix to be ignored")
+	}
 }

@@ -111,42 +111,62 @@ func CallerFromContext(ctx context.Context) string {
 }
 
 // JoinMulticast joins the ECHONET Lite multicast group (224.0.23.0) on
-// the shared port-3610 socket. If ips is empty, all suitable interfaces
-// are auto-detected. Returns the list of IPs that were successfully joined.
-func (t *Transport) JoinMulticast(ips []string) []string {
+// the shared port-3610 socket. Entries may be IPv4 addresses or interface names
+// (e.g. "eth0", "end0.10"). If entries is empty, all suitable interfaces
+// are auto-detected. Returns the list of entries/IPs that were successfully joined.
+func (t *Transport) JoinMulticast(entries []string) []string {
 	conn, err := t.getOrCreateFixedConn()
 	if err != nil {
 		clientLog.Warnf("multicast: cannot get shared socket: %v", err)
 		return nil
 	}
 	mcastIP := net.ParseIP(MulticastAddr)
-	if len(ips) > 0 {
-		return t.joinMulticastOnIPs(conn, mcastIP, ips)
+	if len(entries) > 0 {
+		return t.joinMulticastOnEntries(conn, mcastIP, entries)
 	}
 	return t.joinMulticastAutoDetect(conn, mcastIP)
 }
 
-func (t *Transport) joinMulticastOnIPs(conn *net.UDPConn, mcastIP net.IP, ips []string) []string {
+func (t *Transport) joinMulticastOnEntries(conn *net.UDPConn, mcastIP net.IP, entries []string) []string {
 	var joined []string
-	for _, ipStr := range ips {
-		ip := net.ParseIP(ipStr)
-		if ip == nil {
-			clientLog.Warnf("multicast: invalid interface IP %q, skipping", ipStr)
+	for _, raw := range entries {
+		entry := strings.TrimSpace(raw)
+		if entry == "" {
 			continue
 		}
-		iface := findInterfaceByIP(ip)
-		ifName := ipStr
-		if iface != nil {
-			ifName = iface.Name + " (" + ipStr + ")"
+		iface, ifName, err := resolveMulticastInterface(entry)
+		if err != nil {
+			clientLog.Warnf("multicast: invalid interface %q, skipping: %v", entry, err)
+			continue
 		}
 		if err := joinGroup(conn, iface, mcastIP); err != nil {
 			clientLog.Warnf("multicast: failed to join %s on %s: %v", MulticastAddr, ifName, err)
 			continue
 		}
 		clientLog.Infof("multicast: joined %s on %s", MulticastAddr, ifName)
-		joined = append(joined, ipStr)
+		joined = append(joined, entry)
 	}
 	return joined
+}
+
+func resolveMulticastInterface(raw string) (*net.Interface, string, error) {
+	entry := strings.TrimSpace(raw)
+	if entry == "" {
+		return nil, "", fmt.Errorf("empty interface entry")
+	}
+	if ip := net.ParseIP(entry); ip != nil {
+		iface := findInterfaceByIP(ip)
+		ifName := entry
+		if iface != nil {
+			ifName = iface.Name + " (" + entry + ")"
+		}
+		return iface, ifName, nil
+	}
+	iface, err := net.InterfaceByName(entry)
+	if err != nil {
+		return nil, "", err
+	}
+	return iface, iface.Name, nil
 }
 
 func (t *Transport) joinMulticastAutoDetect(conn *net.UDPConn, mcastIP net.IP) []string {

@@ -418,23 +418,80 @@ func (c *Cache) IngestNotification(ip string, seoj [3]byte, props []echonet.Prop
 	if !ok {
 		return
 	}
-	epcs := make([]byte, 0, len(props))
 	infEPCs := make(map[byte]struct{}, len(props))
 	for _, p := range props {
-		epcs = append(epcs, p.EPC)
 		infEPCs[p.EPC] = struct{}{}
 	}
-	c.RecordPush(dev, epcs)
 	var relevantSpecs []specs.MetricSpec
 	for _, s := range devSpecs {
 		if _, ok := infEPCs[s.EPC]; ok {
 			relevantSpecs = append(relevantSpecs, s)
 		}
 	}
-	metrics := echonet.ParsePropsToMetrics(props, relevantSpecs)
+	augmentedProps := c.augmentMultiplierProps(dev, devSpecs, relevantSpecs, props, infEPCs)
+	metrics := echonet.ParsePropsToMetrics(augmentedProps, relevantSpecs)
+
+	// Record push freshness only for EPCs that produced at least one parsed metric
+	// (or have no spec entry dropped due to missing multiplier), so skipped
+	// multiplier-dependent metrics still get polled normally.
+	pushedEPCs := make([]byte, 0, len(props))
+	for _, p := range props {
+		if c.shouldRecordINFPush(p.EPC, relevantSpecs, metrics) {
+			pushedEPCs = append(pushedEPCs, p.EPC)
+		}
+	}
+	if len(pushedEPCs) > 0 {
+		c.RecordPush(dev, pushedEPCs)
+	}
 	if len(metrics) > 0 {
 		c.MergeMetrics(dev, metrics)
 	}
+}
+
+func (c *Cache) shouldRecordINFPush(epc byte, relevantSpecs []specs.MetricSpec, metrics map[string]echonet.MetricValue) bool {
+	matchedSpec := false
+	for _, s := range relevantSpecs {
+		if s.EPC != epc {
+			continue
+		}
+		matchedSpec = true
+		if _, ok := metrics[s.Name]; ok {
+			return true
+		}
+	}
+	return !matchedSpec
+}
+
+func (c *Cache) augmentMultiplierProps(dev config.Device, devSpecs, relevantSpecs []specs.MetricSpec, props []echonet.Property, infEPCs map[byte]struct{}) []echonet.Property {
+	needed := make(map[byte]struct{})
+	for _, s := range relevantSpecs {
+		if s.MultiplierEPC != 0 {
+			if _, inINF := infEPCs[s.MultiplierEPC]; !inINF {
+				needed[s.MultiplierEPC] = struct{}{}
+			}
+		}
+	}
+	if len(needed) == 0 {
+		return props
+	}
+	out := append([]echonet.Property(nil), props...)
+	c.mu.RLock()
+	dc := c.metrics[deviceKey(dev)]
+	for mulEPC := range needed {
+		mulName := specs.MetricNameForEPC(devSpecs, mulEPC)
+		if mulName == "" {
+			continue
+		}
+		if mv, ok := dc.metrics[mulName]; ok {
+			out = append(out, echonet.Property{
+				EPC: mulEPC,
+				PDC: 1,
+				EDT: []byte{byte(mv.Value)},
+			})
+		}
+	}
+	c.mu.RUnlock()
+	return out
 }
 
 // UpdateFromINF merges properties from an INF notification (no scrape group).

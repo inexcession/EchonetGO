@@ -223,7 +223,7 @@ func (c *Client) GetDeviceInfo(ctx context.Context, addr string, eoj [3]byte, kn
 	for _, p := range props {
 		switch p.EPC {
 		case 0x83:
-			info.UID = decodeUID(p.EDT, c.hostLabel(addr))
+			info.UID = decodeUID(p.EDT, normalizeHost(addr))
 		case 0x8A:
 			info.Manufacturer = decodeManufacturer(p.EDT)
 			info.ManufacturerCode = formatManufacturerCode(p.EDT)
@@ -252,7 +252,7 @@ func (c *Client) GetDeviceInfo(ctx context.Context, addr string, eoj [3]byte, kn
 		for _, p := range npProps {
 			switch p.EPC {
 			case 0x83:
-				info.UID = decodeUID(p.EDT, c.hostLabel(addr))
+				info.UID = decodeUID(p.EDT, normalizeHost(addr))
 			case 0x8A:
 				info.Manufacturer = decodeManufacturer(p.EDT)
 				info.ManufacturerCode = formatManufacturerCode(p.EDT)
@@ -288,16 +288,18 @@ func ParsePropsToMetrics(props []Property, metrics []specs.MetricSpec) map[strin
 			continue
 		}
 		if m.MultiplierEPC != 0 && len(m.MultiplierMap) > 0 {
-			if mulEDT, mulOK := prop(props, m.MultiplierEPC); mulOK && len(mulEDT) >= 1 {
-				rawUnit := int(mulEDT[0])
-				if mul, found := m.MultiplierMap[rawUnit]; found {
-					v *= mul
-				} else {
-					clientLog.Warnf("metric %q: multiplier EPC 0x%02X returned unknown value 0x%02X", m.Name, m.MultiplierEPC, rawUnit)
-				}
-			} else {
-				clientLog.Warnf("metric %q: multiplier EPC 0x%02X missing from response", m.Name, m.MultiplierEPC)
+			mulEDT, mulOK := prop(props, m.MultiplierEPC)
+			if !mulOK || len(mulEDT) < 1 {
+				clientLog.Warnf("metric %q: multiplier EPC 0x%02X missing from response; skipping", m.Name, m.MultiplierEPC)
+				continue
 			}
+			rawUnit := int(mulEDT[0])
+			mul, found := m.MultiplierMap[rawUnit]
+			if !found {
+				clientLog.Warnf("metric %q: multiplier EPC 0x%02X returned unknown value 0x%02X; skipping", m.Name, m.MultiplierEPC, rawUnit)
+				continue
+			}
+			v *= mul
 		}
 		mv := MetricValue{Value: v, Type: m.Type}
 		if len(m.Enum) > 0 {

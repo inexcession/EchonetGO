@@ -96,8 +96,11 @@ func (r *CapabilityReconciler) ReconcileDevice(lifetimeCtx context.Context, dev 
 // RefreshDevice updates device identity (0x8A/0x83/0x8C) and reconciles any missing maps,
 // using singleflight to prevent collisions with concurrent scrapes or commands.
 func (r *CapabilityReconciler) RefreshDevice(ctx context.Context, dev config.Device, eoj [3]byte) {
+	if r == nil {
+		return
+	}
 	client := r.getClient()
-	if r == nil || client == nil {
+	if client == nil {
 		return
 	}
 	key := deviceKey(dev)

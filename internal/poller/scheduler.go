@@ -209,11 +209,38 @@ func (s *Scheduler) discoverDeviceState(ctx context.Context, client, probeClient
 		pollerLog.Errorf("device %s (%s): no readable configured EPCs after GETMAP filter, skipping", dev.Name, dev.IP)
 		return activeEOJ, nil, spec
 	}
+	activeMetrics = resolveDeviceMetricsIntervals(dev, activeMetrics, spec.DefaultScrapeInterval)
 	c.SetDeviceSpecs(dev, activeMetrics)
 	c.SetDeviceClimate(dev, spec.Climate)
 	c.SetDeviceLight(dev, spec.Light)
 
 	return activeEOJ, activeMetrics, spec
+}
+
+// resolveDeviceMetricsIntervals applies a device-level scrape_interval override
+// to metrics that did not specify an explicit per-metric interval, returning a
+// fresh slice so shared DeviceSpec.Metrics are never mutated.
+func resolveDeviceMetricsIntervals(dev config.Device, metrics []specs.MetricSpec, specDefault time.Duration) []specs.MetricSpec {
+	devDefault := specDefault
+	if devDefault <= 0 {
+		devDefault = time.Minute
+	}
+	if dev.ScrapeInterval != "" {
+		d, err := time.ParseDuration(dev.ScrapeInterval)
+		if err != nil || d <= 0 {
+			pollerLog.Warnf("device %s invalid scrape_interval %q: %v", dev.Name, dev.ScrapeInterval, err)
+		} else {
+			devDefault = d
+		}
+	}
+	out := make([]specs.MetricSpec, len(metrics))
+	copy(out, metrics)
+	for i := range out {
+		if !out[i].ExplicitScrapeInterval || out[i].ScrapeInterval <= 0 {
+			out[i].ScrapeInterval = devDefault
+		}
+	}
+	return out
 }
 
 // scheduleDeviceScrapers groups metrics by scrape interval and launches a poller per group.
@@ -222,10 +249,7 @@ func (s *Scheduler) discoverDeviceState(ctx context.Context, client, probeClient
 func (s *Scheduler) scheduleDeviceScrapers(ctx context.Context, client *echonet.Client, dev config.Device, activeEOJ [3]byte, activeMetrics []specs.MetricSpec, spec *specs.DeviceSpec, devIndex int) {
 	devDefaultInterval := spec.DefaultScrapeInterval
 	if dev.ScrapeInterval != "" {
-		d, err := time.ParseDuration(dev.ScrapeInterval)
-		if err != nil {
-			pollerLog.Warnf("device %s invalid scrape_interval %q: %v", dev.Name, dev.ScrapeInterval, err)
-		} else if d > 0 {
+		if d, err := time.ParseDuration(dev.ScrapeInterval); err == nil && d > 0 {
 			devDefaultInterval = d
 		}
 	}

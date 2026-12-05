@@ -65,18 +65,19 @@ func (l *LightSpec) HandlesEPC(epc byte) bool {
 
 // MetricSpec defines one EPC to poll and how to interpret it.
 type MetricSpec struct {
-	EPC            byte
-	Name           string
-	Help           string
-	Size           int
-	Offset         int // byte offset within the EDT before parsing (default 0)
-	Scale          float64
-	Signed         bool
-	Invalid        *int
-	Type           string // gauge or counter
-	Enum           map[int]string
-	ReverseEnum    map[string]int // label -> raw value (for SET); populated at load from Enum
-	ScrapeInterval time.Duration
+	EPC                    byte
+	Name                   string
+	Help                   string
+	Size                   int
+	Offset                 int // byte offset within the EDT before parsing (default 0)
+	Scale                  float64
+	Signed                 bool
+	Invalid                *int
+	Type                   string // gauge or counter
+	Enum                   map[int]string
+	ReverseEnum            map[string]int // label -> raw value (for SET); populated at load from Enum
+	ScrapeInterval         time.Duration
+	ExplicitScrapeInterval bool // true when scrape_interval was explicitly configured in spec YAML or SuperClass
 
 	// MultiplierEPC, when non-zero, names another EPC whose raw 1-byte value
 	// is looked up in MultiplierMap to obtain an additional scale factor.

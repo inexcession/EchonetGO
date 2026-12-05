@@ -110,6 +110,11 @@ func TestReconciler_SetClientAndNilSafety(t *testing.T) {
 	r.ReconcileDevice(context.TODO(), dev, [3]byte{1, 2, 3})
 	r.RefreshDevice(context.TODO(), dev, [3]byte{1, 2, 3})
 
+	// Nil CapabilityReconciler receiver must not panic
+	var nilRec *CapabilityReconciler
+	nilRec.ReconcileDevice(context.TODO(), dev, [3]byte{1, 2, 3})
+	nilRec.RefreshDevice(context.TODO(), dev, [3]byte{1, 2, 3})
+
 	// SetClient should safely set client
 	r.SetClient(nil)
 	if r.getClient() != nil {
