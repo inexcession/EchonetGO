@@ -1,0 +1,47 @@
+.PHONY: all build check fmt fmt-check tidy-check vet lint test clean
+
+BIN_DIR := bin
+BINARY := $(BIN_DIR)/echonetgo
+CMD_DIR := ./cmd/echonetgo
+
+GO ?= go
+GOLANGCI_LINT ?= golangci-lint
+
+all: check build
+
+build:
+	@mkdir -p $(BIN_DIR)
+	$(GO) build -o $(BINARY) $(CMD_DIR)
+
+check: fmt-check tidy-check vet lint test
+
+fmt:
+	$(GO) fmt ./...
+
+fmt-check:
+	@echo "Checking formatting..."
+	@unformatted=$$(gofmt -l $$(find . -name '*.go' -not -path './.*')); \
+	if [ -n "$$unformatted" ]; then \
+		echo "The following files are not formatted:"; \
+		echo "$$unformatted"; \
+		exit 1; \
+	fi
+
+tidy-check:
+	@echo "Checking go mod tidy..."
+	$(GO) mod tidy -diff
+
+vet:
+	@echo "Running go vet..."
+	$(GO) vet ./...
+
+lint:
+	@echo "Running golangci-lint..."
+	$(GOLANGCI_LINT) run ./...
+
+test:
+	@echo "Running tests..."
+	$(GO) test -v -race ./...
+
+clean:
+	rm -rf $(BIN_DIR) echonetgo
