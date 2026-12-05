@@ -252,14 +252,8 @@ func (t *Transport) Send(ctx context.Context, addr string, req []byte, tid uint1
 	defer hostLock.Unlock()
 
 	if lockWait > 100*time.Millisecond {
-		callerStr := ""
-		if caller != "" {
-			callerStr = fmt.Sprintf(" (caller=%q, in_flight=%d)", caller, t.InFlight())
-		} else {
-			callerStr = fmt.Sprintf(" (in_flight=%d)", t.InFlight())
-		}
 		clientLog.Debugf("host lock contention on %s: waited %v to acquire lock%s",
-			t.hostLabel(hostKey), lockWait.Round(time.Millisecond), callerStr)
+			t.hostLabel(hostKey), lockWait.Round(time.Millisecond), t.formatCallerInfo(caller))
 	}
 
 	host := addr
@@ -307,14 +301,8 @@ func (t *Transport) SendFireAndForget(ctx context.Context, addr string, req []by
 	defer hostLock.Unlock()
 
 	if lockWait > 100*time.Millisecond {
-		callerStr := ""
-		if caller != "" {
-			callerStr = fmt.Sprintf(" (caller=%q, in_flight=%d)", caller, t.InFlight())
-		} else {
-			callerStr = fmt.Sprintf(" (in_flight=%d)", t.InFlight())
-		}
 		clientLog.Debugf("host lock contention on %s: waited %v to acquire lock%s",
-			t.hostLabel(hostKey), lockWait.Round(time.Millisecond), callerStr)
+			t.hostLabel(hostKey), lockWait.Round(time.Millisecond), t.formatCallerInfo(caller))
 	}
 
 	host := addr
@@ -347,16 +335,17 @@ func (t *Transport) sendWithRetry(ctx context.Context, host string, req []byte, 
 		if !isTimeoutError(err) || attempt == maxSendAttempts {
 			return nil, err
 		}
-		callerStr := ""
-		if caller := CallerFromContext(ctx); caller != "" {
-			callerStr = fmt.Sprintf(" (caller=%q, in_flight=%d)", caller, t.InFlight())
-		} else {
-			callerStr = fmt.Sprintf(" (in_flight=%d)", t.InFlight())
-		}
 		clientLog.Warnf("timeout waiting for response from %s via local UDP port %d (attempt %d/%d)%s, retrying",
-			t.hostLabel(hostKey), localPort, attempt, maxSendAttempts, callerStr)
+			t.hostLabel(hostKey), localPort, attempt, maxSendAttempts, t.formatCallerInfo(CallerFromContext(ctx)))
 	}
 	return nil, lastErr
+}
+
+func (t *Transport) formatCallerInfo(caller string) string {
+	if caller != "" {
+		return fmt.Sprintf(" (caller=%q, in_flight=%d)", caller, t.InFlight())
+	}
+	return fmt.Sprintf(" (in_flight=%d)", t.InFlight())
 }
 
 func (t *Transport) sendFromPort(ctx context.Context, host string, req []byte, tid uint16, hostKey string, localPort int, timeout time.Duration) ([]byte, error) {
@@ -438,11 +427,7 @@ func (t *Transport) startFixedConnReceiver(conn *net.UDPConn) {
 		n, addr, err := conn.ReadFromUDP(buf)
 		if err != nil {
 			if errors.Is(err, net.ErrClosed) {
-				t.fixedConnMu.Lock()
-				if t.fixedConn == conn {
-					t.fixedConn = nil
-				}
-				t.fixedConnMu.Unlock()
+				t.clearFixedConn(conn)
 				return
 			}
 			clientLog.Warnf("fixed source-port UDP receiver error: %v", err)
@@ -455,46 +440,62 @@ func (t *Transport) startFixedConnReceiver(conn *net.UDPConn) {
 			clientLog.Warnf("short UDP frame from %s:%d: got=%d expected>=%d", addr.IP.String(), addr.Port, n, minResponseLen)
 			continue
 		}
-		tid := binary.BigEndian.Uint16(buf[2:4])
-		key := waiterKey(addr.IP.String(), tid)
-		t.waitersMu.Lock()
-		ch := t.waiters[key]
-		t.waitersMu.Unlock()
-		if ch == nil {
-			if exp, ok := t.checkAndPopExpiredWaiter(key); ok {
-				callerStr := ""
-				if exp.caller != "" {
-					callerStr = fmt.Sprintf(" (caller=%q)", exp.caller)
-				}
-				clientLog.Debugf("late response from %s: tid=0x%04x arrived %v after timeout%s",
-					t.hostLabel(addr.IP.String()), tid, time.Since(exp.expiredAt).Round(time.Millisecond), callerStr)
-			}
-			if t.infChan != nil {
-				if cap(t.infChan) > 0 && len(t.infChan) >= cap(t.infChan)*80/100 {
-					clientLog.Warnf("notification channel near capacity: %d/%d frames", len(t.infChan), cap(t.infChan))
-				}
-				frame := UDPFrame{
-					From: addr,
-					Data: append([]byte(nil), buf[:n]...),
-				}
-				select {
-				case t.infChan <- frame:
-				default:
-					clientLog.Warnf("notification channel full, dropping frame from %s:%d tid=0x%04x", addr.IP.String(), addr.Port, tid)
-				}
-			} else {
-				clientLog.Debugf("ignoring unsolicited UDP frame from %s:%d: tid=0x%04x", addr.IP.String(), addr.Port, tid)
-			}
-			continue
+		t.dispatchFixedConnFrame(addr, buf[:n])
+	}
+}
+
+func (t *Transport) clearFixedConn(conn *net.UDPConn) {
+	t.fixedConnMu.Lock()
+	if t.fixedConn == conn {
+		t.fixedConn = nil
+	}
+	t.fixedConnMu.Unlock()
+}
+
+func (t *Transport) dispatchFixedConnFrame(addr *net.UDPAddr, data []byte) {
+	tid := binary.BigEndian.Uint16(data[2:4])
+	key := waiterKey(addr.IP.String(), tid)
+	t.waitersMu.Lock()
+	ch := t.waiters[key]
+	t.waitersMu.Unlock()
+	if ch == nil {
+		t.handleUnsolicitedFrame(key, addr, tid, data)
+		return
+	}
+	frame := UDPFrame{
+		From: addr,
+		Data: append([]byte(nil), data...),
+	}
+	select {
+	case ch <- frame:
+	default:
+	}
+}
+
+func (t *Transport) handleUnsolicitedFrame(key string, addr *net.UDPAddr, tid uint16, data []byte) {
+	if exp, ok := t.checkAndPopExpiredWaiter(key); ok {
+		callerStr := ""
+		if exp.caller != "" {
+			callerStr = fmt.Sprintf(" (caller=%q)", exp.caller)
 		}
-		frame := UDPFrame{
-			From: addr,
-			Data: append([]byte(nil), buf[:n]...),
-		}
-		select {
-		case ch <- frame:
-		default:
-		}
+		clientLog.Debugf("late response from %s: tid=0x%04x arrived %v after timeout%s",
+			t.hostLabel(addr.IP.String()), tid, time.Since(exp.expiredAt).Round(time.Millisecond), callerStr)
+	}
+	if t.infChan == nil {
+		clientLog.Debugf("ignoring unsolicited UDP frame from %s:%d: tid=0x%04x", addr.IP.String(), addr.Port, tid)
+		return
+	}
+	if cap(t.infChan) > 0 && len(t.infChan) >= cap(t.infChan)*80/100 {
+		clientLog.Warnf("notification channel near capacity: %d/%d frames", len(t.infChan), cap(t.infChan))
+	}
+	frame := UDPFrame{
+		From: addr,
+		Data: append([]byte(nil), data...),
+	}
+	select {
+	case t.infChan <- frame:
+	default:
+		clientLog.Warnf("notification channel full, dropping frame from %s:%d tid=0x%04x", addr.IP.String(), addr.Port, tid)
 	}
 }
 

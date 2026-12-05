@@ -67,8 +67,7 @@ func GetRequest(tid uint16, eoj [3]byte, epcs []byte) []byte {
 	return b
 }
 
-// SetIRequest builds an ECHONET Lite SetI frame (single property, no response expected).
-func SetIRequest(tid uint16, eoj [3]byte, epc byte, edt []byte) []byte {
+func buildSetRequest(tid uint16, eoj [3]byte, esv, epc byte, edt []byte) []byte {
 	pdc := byte(len(edt))
 	n := 4 + 2 + 3 + 3 + 1 + 1 + 2 + len(edt)
 	b := make([]byte, 0, n)
@@ -76,27 +75,21 @@ func SetIRequest(tid uint16, eoj [3]byte, epc byte, edt []byte) []byte {
 	b = append(b, byte(tid>>8), byte(tid))
 	b = append(b, seojController, seojClass, seojInstance)
 	b = append(b, eoj[0], eoj[1], eoj[2])
-	b = append(b, esvSetI)
+	b = append(b, esv)
 	b = append(b, 1)
 	b = append(b, epc, pdc)
 	b = append(b, edt...)
 	return b
 }
 
+// SetIRequest builds an ECHONET Lite SetI frame (single property, no response expected).
+func SetIRequest(tid uint16, eoj [3]byte, epc byte, edt []byte) []byte {
+	return buildSetRequest(tid, eoj, esvSetI, epc, edt)
+}
+
 // SetRequest builds an ECHONET Lite SetC frame (single property).
 func SetRequest(tid uint16, eoj [3]byte, epc byte, edt []byte) []byte {
-	pdc := byte(len(edt))
-	n := 4 + 2 + 3 + 3 + 1 + 1 + 2 + len(edt)
-	b := make([]byte, 0, n)
-	b = append(b, ehd1, ehd2)
-	b = append(b, byte(tid>>8), byte(tid))
-	b = append(b, seojController, seojClass, seojInstance)
-	b = append(b, eoj[0], eoj[1], eoj[2])
-	b = append(b, esvSetC)
-	b = append(b, 1)
-	b = append(b, epc, pdc)
-	b = append(b, edt...)
-	return b
+	return buildSetRequest(tid, eoj, esvSetC, epc, edt)
 }
 
 // ParseGetRes parses an ECHONET Lite frame and returns properties if it is a Get_Res.

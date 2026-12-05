@@ -141,50 +141,34 @@ func (c *Client) getPropsAdaptive(ctx context.Context, addr string, eoj [3]byte,
 	return out, nil
 }
 
-// GetReadablePropertyMap reads EPC 0x9F and decodes readable properties.
-func (c *Client) GetReadablePropertyMap(ctx context.Context, addr string, eoj [3]byte) (map[byte]struct{}, error) {
-	props, err := c.GetProps(ctx, addr, eoj, []byte{0x9F})
+func (c *Client) getPropertyMap(ctx context.Context, addr string, eoj [3]byte, epc byte, label string) (map[byte]struct{}, error) {
+	props, err := c.GetProps(ctx, addr, eoj, []byte{epc})
 	if err != nil {
 		return nil, err
 	}
 	for _, p := range props {
-		if p.EPC == 0x9F && len(p.EDT) > 0 {
+		if p.EPC == epc && len(p.EDT) > 0 {
 			return decodePropertyMap(p.EDT), nil
 		}
 	}
-	clientLog.Warnf("device %s eoj=%s: readable property map (0x9F) missing/empty", c.hostLabel(addr), formatEOJ(eoj))
-	return nil, fmt.Errorf("readable property map (0x9F) missing")
+	clientLog.Warnf("device %s eoj=%s: %s property map (0x%02X) missing/empty", c.hostLabel(addr), formatEOJ(eoj), label, epc)
+	return nil, fmt.Errorf("%s property map (0x%02X) missing", label, epc)
+}
+
+// GetReadablePropertyMap reads EPC 0x9F and decodes readable properties.
+func (c *Client) GetReadablePropertyMap(ctx context.Context, addr string, eoj [3]byte) (map[byte]struct{}, error) {
+	return c.getPropertyMap(ctx, addr, eoj, 0x9F, "readable")
 }
 
 // GetWritablePropertyMap reads EPC 0x9E and decodes writable properties.
 func (c *Client) GetWritablePropertyMap(ctx context.Context, addr string, eoj [3]byte) (map[byte]struct{}, error) {
-	props, err := c.GetProps(ctx, addr, eoj, []byte{0x9E})
-	if err != nil {
-		return nil, err
-	}
-	for _, p := range props {
-		if p.EPC == 0x9E && len(p.EDT) > 0 {
-			return decodePropertyMap(p.EDT), nil
-		}
-	}
-	clientLog.Warnf("device %s eoj=%s: writable property map (0x9E) missing/empty", c.hostLabel(addr), formatEOJ(eoj))
-	return nil, fmt.Errorf("writable property map (0x9E) missing")
+	return c.getPropertyMap(ctx, addr, eoj, 0x9E, "writable")
 }
 
 // GetNotificationPropertyMap reads EPC 0x9D (STATMAP) and decodes which properties
 // the device will push via unsolicited INF notifications.
 func (c *Client) GetNotificationPropertyMap(ctx context.Context, addr string, eoj [3]byte) (map[byte]struct{}, error) {
-	props, err := c.GetProps(ctx, addr, eoj, []byte{0x9D})
-	if err != nil {
-		return nil, err
-	}
-	for _, p := range props {
-		if p.EPC == 0x9D && len(p.EDT) > 0 {
-			return decodePropertyMap(p.EDT), nil
-		}
-	}
-	clientLog.Warnf("device %s eoj=%s: notification property map (0x9D) missing/empty", c.hostLabel(addr), formatEOJ(eoj))
-	return nil, fmt.Errorf("notification property map (0x9D) missing")
+	return c.getPropertyMap(ctx, addr, eoj, 0x9D, "notification")
 }
 
 // GetManufacturerCode reads EPC 0x8A and returns the 3-byte manufacturer code as a

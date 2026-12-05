@@ -1,8 +1,10 @@
 package echonet
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"net"
 	"syscall"
 	"testing"
 	"time"
@@ -125,4 +127,66 @@ func TestExpiredWaiters(t *testing.T) {
 	if _, ok := tr.checkAndPopExpiredWaiter(key); ok {
 		t.Fatal("expected ok=false after waiter was already popped")
 	}
+}
+
+func TestFormatCallerInfo(t *testing.T) {
+	tr := NewTransport(false)
+	if got := tr.formatCallerInfo(""); got != " (in_flight=0)" {
+		t.Fatalf("formatCallerInfo(\"\") = %q, want %q", got, " (in_flight=0)")
+	}
+	tr.inFlight.Add(3)
+	if got := tr.formatCallerInfo("epcube:scraper"); got != ` (caller="epcube:scraper", in_flight=3)` {
+		t.Fatalf("formatCallerInfo(\"epcube:scraper\") = %q", got)
+	}
+}
+
+func TestDispatchFixedConnFrame(t *testing.T) {
+	addr := &net.UDPAddr{IP: net.ParseIP("192.168.0.10"), Port: echonetPort}
+	payload := []byte{0x10, 0x81, 0x12, 0x34, 0x01, 0x30, 0x01, 0x05, 0xFF, 0x01, 0x72, 0x00}
+
+	t.Run("routes matching waiter", func(t *testing.T) {
+		tr := NewTransport(false)
+		waitCh := make(chan UDPFrame, 1)
+		infCh := make(chan UDPFrame, 1)
+		tr.SetNotificationChan(infCh)
+		key := waiterKey("192.168.0.10", 0x1234)
+		tr.addWaiter(key, waitCh)
+
+		tr.dispatchFixedConnFrame(addr, payload)
+
+		select {
+		case got := <-waitCh:
+			if !bytes.Equal(got.Data, payload) {
+				t.Fatalf("waiter payload = % x, want % x", got.Data, payload)
+			}
+		default:
+			t.Fatal("expected frame on waiter channel")
+		}
+		select {
+		case got := <-infCh:
+			t.Fatalf("did not expect frame on notification channel, got % x", got.Data)
+		default:
+		}
+	})
+
+	t.Run("routes unsolicited frame to notification channel", func(t *testing.T) {
+		tr := NewTransport(false)
+		infCh := make(chan UDPFrame, 1)
+		tr.SetNotificationChan(infCh)
+		tr.recordExpiredWaiter(waiterKey("192.168.0.10", 0x1234), "test:caller")
+
+		tr.dispatchFixedConnFrame(addr, payload)
+
+		select {
+		case got := <-infCh:
+			if !bytes.Equal(got.Data, payload) {
+				t.Fatalf("notification payload = % x, want % x", got.Data, payload)
+			}
+		default:
+			t.Fatal("expected frame on notification channel")
+		}
+		if _, ok := tr.checkAndPopExpiredWaiter(waiterKey("192.168.0.10", 0x1234)); ok {
+			t.Fatal("expected expired waiter entry to be popped")
+		}
+	})
 }
