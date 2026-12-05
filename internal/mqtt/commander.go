@@ -180,7 +180,7 @@ func (c *Commander) handleClimateMessage(lifetimeCtx context.Context, _ pahomqtt
 	case "fan_mode":
 		c.handleClimateFanMode(lifetimeCtx, addr, eoj, dev, payload, climateSpec, specs, writable, hasMap)
 	case "power":
-		c.handleClimatePower(lifetimeCtx, addr, eoj, dev, payload, writable, hasMap)
+		c.handlePowerCommand(lifetimeCtx, addr, eoj, dev, payload, "power", writable, hasMap)
 	default:
 		mqttLog.Debugf("commander: ignored climate attribute %q", attr)
 	}
@@ -319,7 +319,7 @@ func (c *Commander) executeWritableSet(lifetimeCtx context.Context, addr string,
 	_, err = c.client.SendSet(ctx, addr, eoj, ms.EPC, edt)
 	if err != nil {
 		mqttLog.Warnf("commander: Set %s (0x%02x) failed for %s: %v", ms.Name, ms.EPC, dev.Name, err)
-		c.triggerStateUpdate(lifetimeCtx, dev, 0, eoj, ms.EPC)
+		c.triggerStateUpdate(lifetimeCtx, dev, eoj, ms.EPC)
 		return
 	}
 	mqttLog.Infof("commander: set %s %s = %s", dev.Name, ms.Name, payload)
@@ -339,7 +339,7 @@ func (c *Commander) deviceByName(name string) *config.Device {
 	return nil
 }
 
-func (c *Commander) handleClimatePower(lifetimeCtx context.Context, addr string, eoj [3]byte, dev *config.Device, payload string, writable map[byte]struct{}, hasMap bool) {
+func (c *Commander) handlePowerCommand(lifetimeCtx context.Context, addr string, eoj [3]byte, dev *config.Device, payload, label string, writable map[byte]struct{}, hasMap bool) {
 	if !c.checkWritable(lifetimeCtx, dev, eoj, operationStatusEPC, "operation_status", writable, hasMap) {
 		return
 	}
@@ -350,7 +350,7 @@ func (c *Commander) handleClimatePower(lifetimeCtx context.Context, addr string,
 	case "OFF", "0", "FALSE":
 		edt = []byte{offStatus}
 	default:
-		mqttLog.Warnf("commander: invalid power payload %q", payload)
+		mqttLog.Warnf("commander: invalid %s payload %q", label, payload)
 		return
 	}
 	ctx, cancel := context.WithTimeout(lifetimeCtx, commandTimeout)
@@ -359,10 +359,10 @@ func (c *Commander) handleClimatePower(lifetimeCtx context.Context, addr string,
 	_, err := c.client.SendSet(ctx, addr, eoj, operationStatusEPC, edt)
 	if err != nil {
 		mqttLog.Warnf("commander: Set 0x80 failed for %s: %v", dev.Name, err)
-		c.triggerStateUpdate(lifetimeCtx, dev, 0, eoj, operationStatusEPC)
+		c.triggerStateUpdate(lifetimeCtx, dev, eoj, operationStatusEPC)
 		return
 	}
-	mqttLog.Infof("commander: set %s power %s", dev.Name, payload)
+	mqttLog.Infof("commander: set %s %s %s", dev.Name, label, payload)
 	c.verifyStateUpdate(lifetimeCtx, dev, eoj, []pendingUpdate{{epc: operationStatusEPC, edt: edt}})
 }
 
@@ -382,7 +382,7 @@ func (c *Commander) handleClimateMode(lifetimeCtx context.Context, addr string, 
 		_, err := c.client.SendSet(ctx, addr, eoj, operationStatusEPC, []byte{offStatus})
 		if err != nil {
 			mqttLog.Warnf("commander: Set 0x80=off failed for %s: %v", dev.Name, err)
-			c.triggerStateUpdate(lifetimeCtx, dev, 0, eoj, operationStatusEPC)
+			c.triggerStateUpdate(lifetimeCtx, dev, eoj, operationStatusEPC)
 			return
 		}
 		mqttLog.Infof("commander: set %s mode off", dev.Name)
@@ -402,7 +402,7 @@ func (c *Commander) handleClimateMode(lifetimeCtx context.Context, addr string, 
 	_, err := c.client.SendSet(ctx, addr, eoj, operationStatusEPC, []byte{onStatus})
 	if err != nil {
 		mqttLog.Warnf("commander: Set 0x80=on failed for %s: %v", dev.Name, err)
-		c.triggerStateUpdate(lifetimeCtx, dev, 0, eoj, operationStatusEPC)
+		c.triggerStateUpdate(lifetimeCtx, dev, eoj, operationStatusEPC)
 		return
 	}
 	raw, ok := climateSpec.Modes[payload]
@@ -424,7 +424,7 @@ func (c *Commander) handleClimateMode(lifetimeCtx context.Context, addr string, 
 	_, err = c.client.SendSet(ctx, addr, eoj, epc, edt)
 	if err != nil {
 		mqttLog.Warnf("commander: Set mode failed for %s: %v", dev.Name, err)
-		c.triggerStateUpdate(lifetimeCtx, dev, 0, eoj, operationStatusEPC, epc)
+		c.triggerStateUpdate(lifetimeCtx, dev, eoj, operationStatusEPC, epc)
 		return
 	}
 	mqttLog.Infof("commander: set %s mode %s", dev.Name, payload)
@@ -466,7 +466,7 @@ func (c *Commander) handleClimateTemperature(lifetimeCtx context.Context, addr s
 	_, err = c.client.SendSet(ctx, addr, eoj, epc, edt)
 	if err != nil {
 		mqttLog.Warnf("commander: Set temperature failed for %s: %v", dev.Name, err)
-		c.triggerStateUpdate(lifetimeCtx, dev, 0, eoj, epc)
+		c.triggerStateUpdate(lifetimeCtx, dev, eoj, epc)
 		return
 	}
 	mqttLog.Infof("commander: set %s temperature %s", dev.Name, payload)
@@ -530,7 +530,7 @@ func (c *Commander) handleClimateFanMode(lifetimeCtx context.Context, addr strin
 	_, err = c.client.SendSet(ctx, addr, eoj, epc, edt)
 	if err != nil {
 		mqttLog.Warnf("commander: Set fan_mode failed for %s: %v", dev.Name, err)
-		c.triggerStateUpdate(lifetimeCtx, dev, 0, eoj, epc)
+		c.triggerStateUpdate(lifetimeCtx, dev, eoj, epc)
 		return
 	}
 	mqttLog.Infof("commander: set %s fan_mode %s", dev.Name, payload)
@@ -574,7 +574,7 @@ func (c *Commander) handleLightMessage(lifetimeCtx context.Context, _ pahomqtt.C
 
 	switch attr {
 	case "power":
-		c.handleLightPower(lifetimeCtx, addr, eoj, dev, payload, writable, hasMap)
+		c.handlePowerCommand(lifetimeCtx, addr, eoj, dev, payload, "light power", writable, hasMap)
 	case "brightness":
 		c.handleLightBrightness(lifetimeCtx, addr, eoj, dev, payload, lightSpec, metricSpecs, writable, hasMap)
 	case "effect":
@@ -582,33 +582,6 @@ func (c *Commander) handleLightMessage(lifetimeCtx context.Context, _ pahomqtt.C
 	default:
 		mqttLog.Debugf("commander: ignored light attribute %q", attr)
 	}
-}
-
-func (c *Commander) handleLightPower(lifetimeCtx context.Context, addr string, eoj [3]byte, dev *config.Device, payload string, writable map[byte]struct{}, hasMap bool) {
-	if !c.checkWritable(lifetimeCtx, dev, eoj, operationStatusEPC, "operation_status", writable, hasMap) {
-		return
-	}
-	var edt []byte
-	switch strings.ToUpper(payload) {
-	case "ON", "1", "TRUE":
-		edt = []byte{onStatus}
-	case "OFF", "0", "FALSE":
-		edt = []byte{offStatus}
-	default:
-		mqttLog.Warnf("commander: invalid light power payload %q", payload)
-		return
-	}
-	ctx, cancel := context.WithTimeout(lifetimeCtx, commandTimeout)
-	defer cancel()
-	ctx = echonet.ContextWithCaller(ctx, dev.Name+":mqtt-command")
-	_, err := c.client.SendSet(ctx, addr, eoj, operationStatusEPC, edt)
-	if err != nil {
-		mqttLog.Warnf("commander: Set 0x80 failed for %s: %v", dev.Name, err)
-		c.triggerStateUpdate(lifetimeCtx, dev, 0, eoj, operationStatusEPC)
-		return
-	}
-	mqttLog.Infof("commander: set %s light power %s", dev.Name, payload)
-	c.verifyStateUpdate(lifetimeCtx, dev, eoj, []pendingUpdate{{epc: operationStatusEPC, edt: edt}})
 }
 
 func (c *Commander) handleLightBrightness(lifetimeCtx context.Context, addr string, eoj [3]byte, dev *config.Device, payload string, lightSpec *specs.LightSpec, metricSpecs []specs.MetricSpec, writable map[byte]struct{}, hasMap bool) {
@@ -640,7 +613,7 @@ func (c *Commander) handleLightBrightness(lifetimeCtx context.Context, addr stri
 	_, err = c.client.SendSet(ctx, addr, eoj, epc, edt)
 	if err != nil {
 		mqttLog.Warnf("commander: Set brightness failed for %s: %v", dev.Name, err)
-		c.triggerStateUpdate(lifetimeCtx, dev, 0, eoj, epc)
+		c.triggerStateUpdate(lifetimeCtx, dev, eoj, epc)
 		return
 	}
 	mqttLog.Infof("commander: set %s brightness %s", dev.Name, payload)
@@ -654,7 +627,8 @@ func (c *Commander) handleLightEffect(lifetimeCtx context.Context, addr string, 
 	var epc byte
 	var value float64
 
-	if lightSpec.ColorSettingEPC != 0 {
+	switch {
+	case lightSpec.ColorSettingEPC != 0:
 		epc = lightSpec.ColorSettingEPC
 		raw, ok := lightSpec.ColorSettings[payload]
 		if !ok {
@@ -662,7 +636,7 @@ func (c *Commander) handleLightEffect(lifetimeCtx context.Context, addr string, 
 			return
 		}
 		value = float64(raw)
-	} else if lightSpec.SceneEPC != 0 {
+	case lightSpec.SceneEPC != 0:
 		epc = lightSpec.SceneEPC
 		var sceneNum int
 		if _, err := fmt.Sscanf(payload, "scene_%d", &sceneNum); err != nil {
@@ -674,7 +648,7 @@ func (c *Commander) handleLightEffect(lifetimeCtx context.Context, addr string, 
 			return
 		}
 		value = float64(sceneNum)
-	} else {
+	default:
 		return
 	}
 
@@ -697,7 +671,7 @@ func (c *Commander) handleLightEffect(lifetimeCtx context.Context, addr string, 
 	_, err = c.client.SendSet(ctx, addr, eoj, epc, edt)
 	if err != nil {
 		mqttLog.Warnf("commander: Set effect failed for %s: %v", dev.Name, err)
-		c.triggerStateUpdate(lifetimeCtx, dev, 0, eoj, epc)
+		c.triggerStateUpdate(lifetimeCtx, dev, eoj, epc)
 		return
 	}
 	mqttLog.Infof("commander: set %s effect %s", dev.Name, payload)
@@ -741,6 +715,49 @@ func (c *Commander) readAndMergeProps(ctx context.Context, dev *config.Device, e
 	return props, nil
 }
 
+func pendingUpdateMatched(props []echonet.Property, u pendingUpdate) bool {
+	for _, p := range props {
+		if p.EPC == u.epc {
+			return bytes.Equal(p.EDT, u.edt)
+		}
+	}
+	return false
+}
+
+func pendingUpdatesMatch(props []echonet.Property, updates []pendingUpdate) bool {
+	for _, u := range updates {
+		if !pendingUpdateMatched(props, u) {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *Commander) verifyStateAttempt(lifetimeCtx context.Context, dev *config.Device, eoj [3]byte, epcs []byte, updates []pendingUpdate, attempt int, isLast bool) bool {
+	ctx, cancel := context.WithTimeout(lifetimeCtx, commandTimeout)
+	ctx = echonet.ContextWithCaller(ctx, dev.Name+":command-verify")
+	props, err := c.client.GetProps(ctx, dev.IP, eoj, epcs)
+	cancel()
+
+	if err != nil {
+		mqttLog.Warnf("commander: failed verify read for %s (attempt %d): %v", dev.Name, attempt+1, err)
+		return false
+	}
+
+	allMatched := pendingUpdatesMatch(props, updates)
+	if !allMatched && !isLast {
+		return false
+	}
+
+	c.mergePropsToCache(dev, props, epcs)
+	if !allMatched {
+		mqttLog.Warnf("commander: device %s did not reflect requested state after retries", dev.Name)
+	} else {
+		mqttLog.Infof("commander: verified device %s updated successfully on attempt %d", dev.Name, attempt+1)
+	}
+	return true
+}
+
 func (c *Commander) verifyStateUpdate(lifetimeCtx context.Context, dev *config.Device, eoj [3]byte, updates []pendingUpdate) {
 	go func() {
 		defer mqttLog.RecoverPanic("verify state update for " + dev.Name)
@@ -757,57 +774,17 @@ func (c *Commander) verifyStateUpdate(lifetimeCtx context.Context, dev *config.D
 			case <-time.After(delay):
 			}
 
-			ctx, cancel := context.WithTimeout(lifetimeCtx, commandTimeout)
-			ctx = echonet.ContextWithCaller(ctx, dev.Name+":command-verify")
-			props, err := c.client.GetProps(ctx, dev.IP, eoj, epcs)
-			cancel()
-
-			if err != nil {
-				mqttLog.Warnf("commander: failed verify read for %s (attempt %d): %v", dev.Name, attempt+1, err)
-				continue
-			}
-
-			allMatched := true
-			for _, u := range updates {
-				found := false
-				for _, p := range props {
-					if p.EPC == u.epc {
-						found = true
-						if !bytes.Equal(p.EDT, u.edt) {
-							allMatched = false
-						}
-						break
-					}
-				}
-				if !found || !allMatched {
-					allMatched = false
-					break
-				}
-			}
-
-			if allMatched || attempt == len(delays)-1 {
-				c.mergePropsToCache(dev, props, epcs)
-				if !allMatched {
-					mqttLog.Warnf("commander: device %s did not reflect requested state after retries", dev.Name)
-				} else {
-					mqttLog.Infof("commander: verified device %s updated successfully on attempt %d", dev.Name, attempt+1)
-				}
+			if c.verifyStateAttempt(lifetimeCtx, dev, eoj, epcs, updates, attempt, attempt == len(delays)-1) {
 				return
 			}
 		}
 	}()
 }
 
-func (c *Commander) triggerStateUpdate(lifetimeCtx context.Context, dev *config.Device, delay time.Duration, eoj [3]byte, epcs ...byte) {
+func (c *Commander) triggerStateUpdate(lifetimeCtx context.Context, dev *config.Device, eoj [3]byte, epcs ...byte) {
 	go func() {
 		defer mqttLog.RecoverPanic("trigger state update for " + dev.Name)
-		if delay > 0 {
-			select {
-			case <-lifetimeCtx.Done():
-				return
-			case <-time.After(delay):
-			}
-		} else if lifetimeCtx.Err() != nil {
+		if lifetimeCtx.Err() != nil {
 			return
 		}
 		ctx, cancel := context.WithTimeout(lifetimeCtx, commandTimeout)
