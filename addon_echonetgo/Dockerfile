@@ -3,7 +3,7 @@
 #
 # Home Assistant overrides BUILD_FROM automatically during add-on builds.
 ARG BUILD_FROM=ghcr.io/hassio-addons/base:20.1.0
-FROM golang:1.26.5-alpine AS builder
+FROM golang:1.27.4-alpine AS builder
 ARG BUILD_VERSION=dev
 RUN apk add --no-cache git ca-certificates
 WORKDIR /src
